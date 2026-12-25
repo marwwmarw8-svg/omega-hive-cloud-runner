@@ -78,6 +78,23 @@ jobs:
           sha256sum "$ARCHIVE"
           echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
 
+      - name: Verify and apply private AEGIS scope-hardening overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          EXPECTED_PATCH_SHA="aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test -f "$PATCH"
+          ACTUAL_PATCH_SHA="$(sha256sum "$PATCH" | awk '{print $1}')"
+          if [ "$ACTUAL_PATCH_SHA" != "$EXPECTED_PATCH_SHA" ]; then
+            echo "AEGIS hardening patch SHA-256 mismatch; refusing to apply." >&2
+            exit 1
+          fi
+          patch --dry-run --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          echo "OMEGA_SOURCE_PATCH_SHA256=$ACTUAL_PATCH_SHA" >> "$GITHUB_ENV"
+          echo "Applied AEGIS hardening overlay: $ACTUAL_PATCH_SHA"
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -155,6 +172,7 @@ jobs:
               "component": "python-regression",
               "partition": part + 1,
               "source_archive_sha256": os.environ.get("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "source_patch_sha256": os.environ.get("OMEGA_SOURCE_PATCH_SHA256", "unknown"),
               "status": "missing_report",
               "report_generated": False,
               "modules_passed": 0,
@@ -255,6 +273,23 @@ jobs:
           test -f omega/polyglot/cpp_core/Makefile
           echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
           echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: Verify and apply private AEGIS scope-hardening overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          EXPECTED_PATCH_SHA="aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test -f "$PATCH"
+          ACTUAL_PATCH_SHA="$(sha256sum "$PATCH" | awk '{print $1}')"
+          if [ "$ACTUAL_PATCH_SHA" != "$EXPECTED_PATCH_SHA" ]; then
+            echo "AEGIS hardening patch SHA-256 mismatch; refusing to apply." >&2
+            exit 1
+          fi
+          patch --dry-run --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          echo "OMEGA_SOURCE_PATCH_SHA256=$ACTUAL_PATCH_SHA" >> "$GITHUB_ENV"
+          echo "Applied AEGIS hardening overlay: $ACTUAL_PATCH_SHA"
       - name: Build and test C++20 core
         id: cpp_test
         working-directory: omega/polyglot/cpp_core
@@ -283,6 +318,7 @@ jobs:
               "component": "cpp-native",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
               "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "source_patch_sha256": os.getenv("OMEGA_SOURCE_PATCH_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
@@ -332,6 +368,23 @@ jobs:
           test -f omega/polyglot/rust_core/Cargo.toml
           echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
           echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: Verify and apply private AEGIS scope-hardening overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          EXPECTED_PATCH_SHA="aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test -f "$PATCH"
+          ACTUAL_PATCH_SHA="$(sha256sum "$PATCH" | awk '{print $1}')"
+          if [ "$ACTUAL_PATCH_SHA" != "$EXPECTED_PATCH_SHA" ]; then
+            echo "AEGIS hardening patch SHA-256 mismatch; refusing to apply." >&2
+            exit 1
+          fi
+          patch --dry-run --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          echo "OMEGA_SOURCE_PATCH_SHA256=$ACTUAL_PATCH_SHA" >> "$GITHUB_ENV"
+          echo "Applied AEGIS hardening overlay: $ACTUAL_PATCH_SHA"
       - name: Install stable Rust toolchain
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
@@ -370,6 +423,7 @@ jobs:
               "component": "rust-native",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
               "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "source_patch_sha256": os.getenv("OMEGA_SOURCE_PATCH_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
@@ -419,6 +473,23 @@ jobs:
           test -f omega/polyglot/ts_ui/package.json
           echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
           echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: Verify and apply private AEGIS scope-hardening overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          EXPECTED_PATCH_SHA="aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test -f "$PATCH"
+          ACTUAL_PATCH_SHA="$(sha256sum "$PATCH" | awk '{print $1}')"
+          if [ "$ACTUAL_PATCH_SHA" != "$EXPECTED_PATCH_SHA" ]; then
+            echo "AEGIS hardening patch SHA-256 mismatch; refusing to apply." >&2
+            exit 1
+          fi
+          patch --dry-run --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d omega < "$PATCH"
+          echo "OMEGA_SOURCE_PATCH_SHA256=$ACTUAL_PATCH_SHA" >> "$GITHUB_ENV"
+          echo "Applied AEGIS hardening overlay: $ACTUAL_PATCH_SHA"
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -454,6 +525,7 @@ jobs:
               "component": "typescript-ui",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
               "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "source_patch_sha256": os.getenv("OMEGA_SOURCE_PATCH_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
@@ -531,13 +603,23 @@ jobs:
           }
 
           expected_sha = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          expected_patch_sha = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
           hashes = [
               item.get("source_archive_sha256", "unknown")
               for item in reports
               if item.get("source_archive_sha256")
           ]
           archive_verified = bool(hashes) and all(value == expected_sha for value in hashes)
+          patch_hashes = [
+              item.get("source_patch_sha256", "unknown")
+              for item in reports
+              if item.get("source_patch_sha256")
+          ]
+          patch_verified = bool(patch_hashes) and all(value == expected_patch_sha for value in patch_hashes)
           missing_reports = []
+          any_component_ran = any(value != "skipped" for value in jobs.values())
+          if any_component_ran and not patch_verified:
+              missing_reports.append("Source patch SHA-256 was missing or did not match the approved AEGIS overlay.")
           if jobs["python-regression"] != "skipped":
               if len(python_reports) != 8:
                   missing_reports.append(f"Python partition reports: expected 8, found {len(python_reports)}")
@@ -557,7 +639,7 @@ jobs:
           any_job_failed = any(value in ("failure", "cancelled", "timed_out", "action_required") for value in jobs.values())
           if all(value == "skipped" for value in jobs.values()):
               overall = "not_run"
-          elif all_jobs_ok and archive_verified and not missing_reports:
+          elif all_jobs_ok and archive_verified and patch_verified and not missing_reports:
               overall = "success"
           elif any_job_failed:
               overall = "failure"
@@ -574,6 +656,9 @@ jobs:
               "expected_source_archive_sha256": expected_sha,
               "observed_source_archive_sha256_values": sorted(set(hashes)),
               "archive_hash_verified": archive_verified,
+              "expected_source_patch_sha256": expected_patch_sha,
+              "observed_source_patch_sha256_values": sorted(set(patch_hashes)),
+              "source_patch_verified": patch_verified,
               "jobs": jobs,
               "python": {
                   "partitions_reported": len(python_reports),
@@ -597,6 +682,7 @@ jobs:
               f"- Run: {os.getenv('RUN_ID', 'unknown')} (attempt {os.getenv('RUN_ATTEMPT', 'unknown')})",
               f"- Commit: `{os.getenv('COMMIT_SHA', 'unknown')}`",
               f"- Archive SHA-256 verified: **{'yes' if archive_verified else 'no'}**",
+              f"- AEGIS hardening patch SHA-256 verified: **{'yes' if patch_verified else 'no'}**",
               "",
               "## Job results",
           ]
