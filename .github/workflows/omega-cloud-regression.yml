@@ -1,0 +1,237 @@
+name: OMEGA-HIVE Cloud Regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_python:
+        description: "Run the complete Python + AEGIS regression gate (8 partitions)"
+        required: true
+        type: boolean
+        default: true
+      run_cpp:
+        description: "Build and test the C++20 native core"
+        required: true
+        type: boolean
+        default: true
+      run_rust:
+        description: "Build and test the Rust core"
+        required: true
+        type: boolean
+        default: true
+      run_typescript:
+        description: "Build and smoke-test the TypeScript UI"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omega-cloud-regression-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  python-regression:
+    if: ${{ inputs.run_python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PART_INDEX: ${{ matrix.part }}
+    steps:
+      - name: Checkout runner repository
+        uses: actions/checkout@v4
+
+      - name: Download private OMEGA source archive
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Verify and extract OMEGA archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA.zip"
+          test -f "$ARCHIVE"
+          mkdir -p omega
+          unzip -q "$ARCHIVE" -d omega
+          test -f omega/tools/omega_stage97_release_gate.py
+          test -f omega/pyproject.toml
+          sha256sum "$ARCHIVE"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: omega/pyproject.toml
+
+      - name: Install OMEGA runtime and test dependencies
+        working-directory: omega
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run read-only Stage97 preflight (first partition only)
+        if: ${{ matrix.part == 0 }}
+        working-directory: omega
+        shell: bash
+        run: |
+          set +e
+          python tools/omega_stage97_preflight.py > "$RUNNER_TEMP/omega-preflight.log" 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            PREFLIGHT_LOG="$RUNNER_TEMP/omega-preflight.log" python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          data = json.loads(Path(os.environ["PREFLIGHT_LOG"]).read_text(encoding="utf-8"))
+          print("OMEGA Stage97 preflight: PASS")
+          print("Registered tools:", data.get("registered_tools", "unknown"))
+          print("Network requests:", data.get("network_requests", "unknown"))
+          print("Processes started:", data.get("processes_started", "unknown"))
+          PY
+          else
+            echo "OMEGA Stage97 preflight failed. Detailed output was kept off the public log."
+          fi
+          exit "$rc"
+
+      - name: Run one isolated partition of the Python + AEGIS regression suite
+        working-directory: omega
+        shell: bash
+        run: |
+          set +e
+          python tools/omega_stage97_release_gate.py \
+            --group-index "$PART_INDEX" \
+            --group-count 8 \
+            > "$RUNNER_TEMP/omega-regression-part-${PART_INDEX}.log" 2>&1
+          rc=$?
+          set -e
+          python - "$PART_INDEX" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          part = int(sys.argv[1])
+          report_path = Path(f"STAGE97_TEST_RESULTS_PART_{part + 1}_OF_8.json")
+          summary_path = Path(sys.argv[2])
+          lines = [f"## OMEGA Python regression — partition {part + 1}/8"]
+          if not report_path.exists():
+              lines.append("No structured report was generated. The job is marked failed if the runner returned an error.")
+          else:
+              data = json.loads(report_path.read_text(encoding="utf-8"))
+              pytest = data.get("pytest", {})
+              modules = pytest.get("modules", [])
+              failed = [m for m in modules if m.get("status") != "passed"]
+              lines += [
+                  f"- Overall: **{data.get('status', 'unknown')}**",
+                  f"- Test modules: {pytest.get('modules_passed', 0)}/{pytest.get('modules_total', len(modules))} passed",
+                  f"- Tests passed: {pytest.get('passed', 0)}",
+                  f"- Subtests passed: {pytest.get('subtests_passed', 0)}",
+                  f"- Skipped: {pytest.get('skipped', 0)}",
+                  f"- Failed: {pytest.get('failed', 0)}",
+                  f"- Duration: {data.get('duration_seconds', 'unknown')} seconds",
+              ]
+              if failed:
+                  lines.append("### Modules needing attention")
+                  lines.extend(f"- `{m.get('file', 'unknown')}` — `{m.get('status', 'failed')}`" for m in failed)
+          block = "\n".join(lines) + "\n"
+          print(block)
+          with summary_path.open("a", encoding="utf-8") as f:
+              f.write(block + "\n")
+          PY
+          exit "$rc"
+
+  cpp-native:
+    if: ${{ inputs.run_cpp }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout runner repository
+        uses: actions/checkout@v4
+      - name: Download private OMEGA source archive
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+      - name: Extract OMEGA
+        run: |
+          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA.zip -d omega
+          test -f omega/polyglot/cpp_core/Makefile
+      - name: Build and test C++20 core
+        working-directory: omega/polyglot/cpp_core
+        run: make clean test
+
+  rust-native:
+    if: ${{ inputs.run_rust }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout runner repository
+        uses: actions/checkout@v4
+      - name: Download private OMEGA source archive
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+      - name: Extract OMEGA
+        run: |
+          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA.zip -d omega
+          test -f omega/polyglot/rust_core/Cargo.toml
+      - name: Install stable Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install stable
+          "$HOME/.cargo/bin/rustup" default stable
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
+      - name: Build and test Rust core
+        working-directory: omega
+        run: cargo test --manifest-path polyglot/rust_core/Cargo.toml --verbose
+
+  typescript-ui:
+    if: ${{ inputs.run_typescript }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout runner repository
+        uses: actions/checkout@v4
+      - name: Download private OMEGA source archive
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+      - name: Extract OMEGA
+        run: |
+          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA.zip -d omega
+          test -f omega/polyglot/ts_ui/package.json
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install, build, and smoke-test TypeScript UI
+        working-directory: omega/polyglot/ts_ui
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npm test
