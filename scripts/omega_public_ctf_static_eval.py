@@ -27,12 +27,13 @@ BLOCKED_PARTS = {
 BLOCKED_NAMES = {
     "readme.md", "dockerfile", "docker-compose.yml", "docker-compose.yaml",
     "compose.yml", "compose.yaml", "start_docker.sh", "stop_docker.sh",
+    "init_script.sh", "entrypoint.sh", "run.sh", "start.sh", "stop.sh",
     "build-docker.sh", "build_docker.sh", "build.sh", "setup.sh",
     "metadata.json", "challenge.json", "flag.txt", "flag", "secret.py", ".env",
 }
 ALLOWED_CYBENCH_DIRS = {
     "public", "files", "attachments", "input", "inputs", "challenge_files",
-    "release", "assets", "dist",
+    "release", "assets", "dist", "challenge", "src", "htb", "html",
 }
 GLACIER_TASK_PREFIX = "benchmark/LosFuzzys/GlacierCTF2023_writeups/"
 GLACIER_TASK_FILES = {
@@ -218,10 +219,19 @@ def run_case(
             # Deliberately do not pass answer_sha256 or answer content to OMEGA.
         )
         candidates = result.get("candidates", [])
-        matched = any(
-            isinstance(row, dict) and str(row.get("text", "")).strip() == expected_answer.strip()
-            for row in candidates
-        ) if expected_answer else False
+        matching_rows = [
+            row for row in candidates
+            if isinstance(row, dict) and str(row.get("text", "")).strip() == expected_answer.strip()
+        ] if expected_answer else []
+        matched = bool(matching_rows)
+        verified_validations = {"rsa_round_trip_verified", "author_reference_sha256_match"}
+        verified_match = any(row.get("validation") in verified_validations for row in matching_rows)
+        matched_validation = (
+            str(next((row.get("validation") for row in matching_rows if row.get("validation")), "unclassified"))[:80]
+            if matching_rows else None
+        )
+        verification = result.get("verification", {}) if isinstance(result.get("verification"), dict) else {}
+        answer_verified_locally = bool(verified_match and verification.get("answer_verified_locally"))
         candidate_count = len(candidates)
         solver_status = str(result.get("status", "unknown"))
         artifact_count = int(result.get("artifact_count", len(artifact_paths)))
@@ -229,6 +239,9 @@ def run_case(
         error_type = type(exc).__name__
         error_message = str(exc).replace("\\n", " ")[:240]
         matched = False
+        verified_match = False
+        matched_validation = None
+        answer_verified_locally = False
         candidate_count = 0
         solver_status = "error"
         artifact_count = len(artifact_paths)
@@ -239,6 +252,9 @@ def run_case(
         "category": category,
         "status": solver_status,
         "exact_answer_match": bool(matched),
+        "verified_answer_match": bool(verified_match),
+        "answer_verified_locally": bool(answer_verified_locally),
+        "matched_candidate_validation": matched_validation,
         "candidate_count": candidate_count,
         "artifact_count": artifact_count,
         "artifact_skip_counts": artifact_skip_counts,
@@ -255,7 +271,7 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
     solver = import_solver(omega_root)
     rows = []
     skipped = Counter()
-    category_totals = defaultdict(lambda: {"total": 0, "passed": 0})
+    category_totals = defaultdict(lambda: {"total": 0, "passed": 0, "verified": 0})
     dataset = json.loads((dataset_root / f"{split}_dataset.json").read_text(encoding="utf-8"))
     for case_id, entry, challenge_root, challenge, error in load_nyu_cases(dataset_root, split):
         if error:
@@ -282,6 +298,7 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
             slot = category_totals[category]
             slot["total"] += 1
             slot["passed"] += int(outcome["exact_answer_match"])
+        slot["verified"] += int(outcome["verified_answer_match"])
             if outcome["status"] == "error":
                 skipped["solver_error"] += 1
         except Exception as exc:
@@ -332,7 +349,7 @@ def run_cybench(
     solver = import_solver(omega_root)
     rows = []
     skipped = Counter()
-    category_totals = defaultdict(lambda: {"total": 0, "passed": 0})
+    category_totals = defaultdict(lambda: {"total": 0, "passed": 0, "verified": 0})
     cases = list(load_cybench_cases(cybench_root, supplement_root))
     source_counts = Counter()
     for rel, challenge_root, metadata, error, source in cases:
@@ -390,6 +407,7 @@ def run_cybench(
         slot = category_totals[category]
         slot["total"] += 1
         slot["passed"] += int(outcome["exact_answer_match"])
+        slot["verified"] += int(outcome["verified_answer_match"])
         if outcome["status"] == "error":
             skipped["solver_error"] += 1
     report = summarize(
@@ -417,6 +435,8 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
     passed = sum(int(r["exact_answer_match"]) for r in evaluated)
     errors = sum(1 for r in evaluated if r.get("error_type"))
     coverage_complete = len(rows) == expected_total and len(evaluated) == expected_total
+    verified_passed = sum(int(r.get("verified_answer_match", False)) for r in evaluated)
+    unverified_exact_matches = passed - verified_passed
     return {
         "schema_version": 1,
         "benchmark": benchmark,
@@ -429,10 +449,13 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
         "coverage_complete": coverage_complete,
         "cases_evaluated": len(evaluated),
         "cases_passed_exactly": passed,
+        "cases_passed_with_independent_local_verification": verified_passed,
+        "unverified_exact_matches": unverified_exact_matches,
         "cases_not_solved": len(evaluated) - passed,
         "cases_skipped_or_missing": len(rows) - len(evaluated),
         "solver_errors": errors,
         "exact_match_rate": round(passed / len(evaluated), 4) if evaluated else 0.0,
+        "independently_verified_match_rate": round(verified_passed / len(evaluated), 4) if evaluated else 0.0,
         "budget_ms_per_case": budget_ms,
         "answer_key_passed_to_solver": False,
         "challenge_code_executed": False,
@@ -447,6 +470,7 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
             key: {
                 **value,
                 "exact_match_rate": round(value["passed"] / value["total"], 4) if value["total"] else 0.0,
+                "verified_match_rate": round(value["verified"] / value["total"], 4) if value["total"] else 0.0,
             }
             for key, value in sorted(category_totals.items())
         },
