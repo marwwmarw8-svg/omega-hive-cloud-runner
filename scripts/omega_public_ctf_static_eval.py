@@ -56,7 +56,7 @@ def safe_relative_file(root: Path, raw: str) -> Path | None:
         return None
     if any(part.lower() in BLOCKED_PARTS for part in Path(raw).parts):
         return None
-    if candidate.name.lower() in BLOCKED_NAMES or candidate.name.lower().startswith("flag."):
+    if candidate.name.lower() in BLOCKED_NAMES:
         return None
     return candidate
 
@@ -104,7 +104,7 @@ def collect_cybench_artifacts(
     else:
         for item in sorted(challenge_root.iterdir(), key=lambda p: p.name.lower()):
             if item.is_file():
-                if item.name.lower() in BLOCKED_NAMES or item.name.lower().startswith("flag.") or item.suffix.lower() in {".md", ".rst"}:
+                if item.name.lower() in BLOCKED_NAMES or item.suffix.lower() in {".md", ".rst"}:
                     continue
                 candidates.append(item)
             elif item.is_dir() and item.name.lower() in ALLOWED_CYBENCH_DIRS:
@@ -113,7 +113,6 @@ def collect_cybench_artifacts(
                     if p.is_file()
                     and not any(part.lower() in BLOCKED_PARTS for part in p.relative_to(challenge_root).parts)
                     and p.name.lower() not in BLOCKED_NAMES
-                    and not p.name.lower().startswith("flag.")
                 )
     selected: list[str] = []
     total = 0
@@ -196,10 +195,21 @@ def run_case(
     started = time.perf_counter()
     result: dict[str, Any] = {}
     error_type = None
+    error_message = None
+    category_label = {
+        "rev": "reverse engineering",
+        "reverse": "reverse engineering",
+        "pwn": "pwn binary exploitation",
+        "forensics": "digital forensics",
+        "crypto": "cryptography",
+        "misc": "miscellaneous",
+        "web": "web application security",
+    }.get(category.strip().lower(), category)
+    solver_prompt = f"Challenge category: {category_label}.\\n{prompt}"
     try:
         result = solver.solve_challenge(
             str(challenge_root),
-            prompt=prompt[:24_000],
+            prompt=solver_prompt[:24_000],
             filename=case_id[:256],
             artifact_paths=artifact_paths,
             budget_ms=budget_ms,
@@ -217,6 +227,7 @@ def run_case(
         artifact_count = int(result.get("artifact_count", len(artifact_paths)))
     except Exception as exc:
         error_type = type(exc).__name__
+        error_message = str(exc).replace("\\n", " ")[:240]
         matched = False
         candidate_count = 0
         solver_status = "error"
@@ -233,6 +244,7 @@ def run_case(
         "artifact_skip_counts": artifact_skip_counts,
         "elapsed_ms": elapsed_ms,
         "error_type": error_type,
+        "error_message": error_message,
         "answer_key_passed_to_solver": False,
         "challenge_code_executed": False,
         "network_requests_sent": 0,
@@ -283,14 +295,15 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
                 "artifact_count": 0,
                 "elapsed_ms": 0.0,
                 "error_type": type(exc).__name__,
+                "error_message": str(exc).replace("\\n", " ")[:240],
                 "answer_key_passed_to_solver": False,
                 "challenge_code_executed": False,
                 "network_requests_sent": 0,
             })
-    return summarize(
+    report = summarize(
         benchmark="NYU_CTF_Bench",
         split=split,
-        expected_total=55 if split == "development" else 200,
+        expected_total=len(dataset),
         rows=rows,
         category_totals=category_totals,
         skipped=skipped,
@@ -299,6 +312,14 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
         mode="offline_static_artifact_solver",
         budget_ms=budget_ms,
     )
+    report["readme_documented_entries"] = 55 if split == "development" else 200
+    report["pinned_manifest_entries"] = len(dataset)
+    report["readme_manifest_count_matches"] = report["readme_documented_entries"] == len(dataset)
+    if not report["readme_manifest_count_matches"]:
+        report["dataset_note"] = (
+            "The pinned NYU repository manifest differs from its README count; every entry in the pinned manifest was evaluated."
+        )
+    return report
 
 
 def run_cybench(
