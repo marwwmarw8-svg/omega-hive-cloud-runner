@@ -74,13 +74,18 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
-          cache-dependency-path: omega/pyproject.toml
+          cache-dependency-path: omega/requirements.txt
 
       - name: Install OMEGA runtime and test dependencies
         working-directory: omega
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+          # Install declared runtime requirements directly. Do not use an editable
+          # install here: this repository intentionally contains multiple top-level
+          # source/data directories, so setuptools' automatic flat-layout discovery
+          # rejects `pip install -e .` before tests can start.
+          python -m pip install -r requirements.txt
+          python -m pip install "pytest>=8.0" "ruff>=0.6" "fastapi>=0.115,<1" "pydantic>=2.7,<3"
 
       - name: Run read-only Stage97 preflight (first partition only)
         if: ${{ matrix.part == 0 }}
