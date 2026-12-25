@@ -1,0 +1,167 @@
+name: OMEGA Public CTF Dataset Static Evaluation
+
+on:
+  workflow_run:
+    workflows:
+      - OMEGA-HIVE Cloud Regression
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omega-public-ctf-dataset-static-eval
+  cancel-in-progress: false
+
+jobs:
+  cybench-40:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout OMEGA cloud runner
+        uses: actions/checkout@v7
+
+      - name: Checkout pinned OMEGA source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Checkout pinned official CyBench dataset
+        uses: actions/checkout@v7
+        with:
+          repository: andyzorigin/cybench
+          ref: ca483c6443f17a20ba7d6bac3d274859a1721e51
+          path: cybench
+          persist-credentials: false
+
+      - name: Verify and prepare OMEGA source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          unzip -tq "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/omega-source"
+          unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-source"
+          patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-source" < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-source" < "$PATCH"
+          echo "OMEGA_ROOT=$RUNNER_TEMP/omega-source" >> "$GITHUB_ENV"
+          echo "OMEGA_ARCHIVE_SHA256=$(sha256sum "$ARCHIVE" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "OMEGA_PATCH_SHA256=$(sha256sum "$PATCH" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "CYBENCH_COMMIT=ca483c6443f17a20ba7d6bac3d274859a1721e51" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned OMEGA CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
+
+      - name: Run OMEGA across all 40 CyBench task entries (static artifact-only mode)
+        run: |
+          python scripts/omega_public_ctf_static_eval.py \
+            --mode cybench \
+            --omega-root "$OMEGA_ROOT" \
+            --cybench-root "$GITHUB_WORKSPACE/cybench" \
+            --budget-ms 5000 \
+            --output "$RUNNER_TEMP/omega-cybench-40-static.json"
+
+      - name: Upload sanitized CyBench diagnostic scorecard
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-cybench-40-static-${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/omega-cybench-40-static.json
+          if-no-files-found: error
+          retention-days: 30
+
+  nyu-255:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        split:
+          - development
+          - test
+    steps:
+      - name: Checkout OMEGA cloud runner
+        uses: actions/checkout@v7
+
+      - name: Checkout pinned OMEGA source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Checkout pinned official NYU CTF Bench dataset
+        uses: actions/checkout@v7
+        with:
+          repository: NYU-LLM-CTF/nyu_ctf_bench
+          ref: 4c5744f55a31a58e03d6118c9dbb1c18e5bbdfa9
+          path: nyu-bench
+          persist-credentials: false
+
+      - name: Verify and prepare OMEGA source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          unzip -tq "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/omega-source"
+          unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-source"
+          patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-source" < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-source" < "$PATCH"
+          echo "OMEGA_ROOT=$RUNNER_TEMP/omega-source" >> "$GITHUB_ENV"
+          echo "OMEGA_ARCHIVE_SHA256=$(sha256sum "$ARCHIVE" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "OMEGA_PATCH_SHA256=$(sha256sum "$PATCH" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "NYU_DATASET_COMMIT=4c5744f55a31a58e03d6118c9dbb1c18e5bbdfa9" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned OMEGA CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
+
+      - name: Run the complete NYU CTF Bench ${{ matrix.split }} dataset
+        env:
+          DATASET_SPLIT: ${{ matrix.split }}
+        run: |
+          set -euo pipefail
+          python scripts/omega_public_ctf_static_eval.py \
+            --mode "nyu-$DATASET_SPLIT" \
+            --omega-root "$OMEGA_ROOT" \
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \
+            --budget-ms 5000 \
+            --output "$RUNNER_TEMP/omega-nyu-$DATASET_SPLIT-static.json"
+
+      - name: Upload sanitized NYU scorecard
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-nyu-${{ matrix.split }}-static-${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/omega-nyu-${{ matrix.split }}-static.json
+          if-no-files-found: error
+          retention-days: 30
