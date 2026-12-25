@@ -149,18 +149,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SPEC="$RUNNER_TEMP/crapi-openapi-spec.json"
-          CONTAINER_ID="$(docker compose -f docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
-          if [ -n "$CONTAINER_ID" ]; then
-            docker cp "$CONTAINER_ID:/app/resources/crapi-openapi-spec.json" "$SPEC" 2>/dev/null || true
-          fi
-          python - <<'PY'
+          SPEC="$GITHUB_WORKSPACE/crapi/openapi-spec/crapi-openapi-spec.json"
+          python - "$SPEC" <<'PY'
           import json
           import os
+          import sys
           from collections import Counter
           from pathlib import Path
 
-          spec_path = Path(os.environ["RUNNER_TEMP"]) / "crapi-openapi-spec.json"
+          spec_path = Path(sys.argv[1])
           result = {"available": False, "operation_count": 0, "methods": {}, "path_count": 0}
           if spec_path.is_file():
               try:
