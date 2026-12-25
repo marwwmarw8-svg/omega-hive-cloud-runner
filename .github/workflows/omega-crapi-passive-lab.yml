@@ -120,7 +120,7 @@ jobs:
               "allow_active": False
           }
           path = Path(os.environ["RUNNER_TEMP"]) / "omega-crapi-scope.json"
-          path.write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+          path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           print("Created a loopback-only, read-only scope manifest.")
           PY
 
@@ -145,11 +145,12 @@ jobs:
 
       - name: Parse crAPI OpenAPI inventory without sending test payloads
         if: always()
+        working-directory: crapi/deploy/docker
         shell: bash
         run: |
           set -euo pipefail
           SPEC="$RUNNER_TEMP/crapi-openapi-spec.json"
-          CONTAINER_ID="$(docker compose -f crapi/deploy/docker/docker-compose.yml -p crapi -f crapi/deploy/docker/docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
+          CONTAINER_ID="$(docker compose -f crapi/deploy/docker/docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
           if [ -n "$CONTAINER_ID" ]; then
             docker cp "$CONTAINER_ID:/app/resources/crapi-openapi-spec.json" "$SPEC" 2>/dev/null || true
           fi
@@ -181,7 +182,7 @@ jobs:
               except Exception as exc:
                   result = {"available": True, "parse_error_type": type(exc).__name__}
           output = Path(os.environ["RUNNER_TEMP"]) / "crapi-openapi-inventory.json"
-          output.write_text(json.dumps(result, indent=2) + "\\n", encoding="utf-8")
+          output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
           print(json.dumps(result, indent=2))
           PY
         env:
@@ -237,13 +238,18 @@ jobs:
                   str(item.get("check", item.get("check_name", "unknown")))
                   for item in findings if isinstance(item, dict)
               ))
-              safe["scope_request_count"] = report.get("scope", {}).get("request_count")
-              safe["static_analysis"] = report.get("static_analysis", {})
+              safe["scope_request_count"] = report.get("scope", {}).get("requests_used")
+              raw_stats = report.get("static_analysis", {})
+              if isinstance(raw_stats, dict):
+                  safe["static_analysis_numeric_summary"] = {
+                      str(key): value for key, value in raw_stats.items()
+                      if isinstance(value, (int, float, bool))
+                  }
           inventory_path = root / "crapi-openapi-inventory.json"
           if inventory_path.is_file():
               safe["openapi_inventory"] = json.loads(inventory_path.read_text(encoding="utf-8"))
           out = root / "omega-crapi-passive-summary.json"
-          out.write_text(json.dumps(safe, indent=2) + "\\n", encoding="utf-8")
+          out.write_text(json.dumps(safe, indent=2) + "\n", encoding="utf-8")
           print(json.dumps(safe, indent=2))
           PY
 
