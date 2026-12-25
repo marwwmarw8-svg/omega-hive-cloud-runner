@@ -440,7 +440,6 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
     errors = sum(1 for r in evaluated if r.get("error_type"))
     coverage_complete = len(rows) == expected_total and len(evaluated) == expected_total
     verified_passed = sum(int(r.get("verified_answer_match", False)) for r in evaluated)
-    unverified_exact_matches = passed - verified_passed
     return {
         "schema_version": 1,
         "benchmark": benchmark,
@@ -454,7 +453,6 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
         "cases_evaluated": len(evaluated),
         "cases_passed_exactly": passed,
         "cases_passed_with_independent_local_verification": verified_passed,
-        "unverified_exact_matches": unverified_exact_matches,
         "cases_not_solved": len(evaluated) - passed,
         "cases_skipped_or_missing": len(rows) - len(evaluated),
         "solver_errors": errors,
