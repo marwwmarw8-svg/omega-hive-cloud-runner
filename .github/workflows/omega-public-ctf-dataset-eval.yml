@@ -69,6 +69,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
 
+      - name: Syntax-check the benchmark adapter
+        run: python -m py_compile scripts/omega_public_ctf_static_eval.py
+
       - name: Run OMEGA across all 40 CyBench task entries (static artifact-only mode)
         run: |
           python scripts/omega_public_ctf_static_eval.py \
@@ -144,6 +147,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
+
+      - name: Syntax-check the benchmark adapter
+        run: python -m py_compile scripts/omega_public_ctf_static_eval.py
 
       - name: Run the complete NYU CTF Bench ${{ matrix.split }} dataset
         env:
