@@ -467,3 +467,169 @@ jobs:
           path: ci-report/typescript-ui-report.json
           if-no-files-found: error
           retention-days: 14
+
+
+  consolidated-report:
+    if: always()
+    needs:
+      - python-regression
+      - cpp-native
+      - rust-native
+      - typescript-ui
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download sanitized CI component reports
+        uses: actions/download-artifact@v4
+        with:
+          path: ci-reports/downloaded
+
+      - name: Build consolidated regression report
+        if: always()
+        env:
+          PYTHON_JOB_RESULT: ${{ needs['python-regression'].result }}
+          CPP_JOB_RESULT: ${{ needs['cpp-native'].result }}
+          RUST_JOB_RESULT: ${{ needs['rust-native'].result }}
+          TYPESCRIPT_JOB_RESULT: ${{ needs['typescript-ui'].result }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("ci-reports/downloaded")
+          reports = []
+          if root.exists():
+              for report_path in root.rglob("*.json"):
+                  try:
+                      value = json.loads(report_path.read_text(encoding="utf-8"))
+                  except (OSError, json.JSONDecodeError):
+                      continue
+                  if isinstance(value, dict) and value.get("component"):
+                      reports.append(value)
+
+          jobs = {
+              "python-regression": os.getenv("PYTHON_JOB_RESULT", "unknown"),
+              "cpp-native": os.getenv("CPP_JOB_RESULT", "unknown"),
+              "rust-native": os.getenv("RUST_JOB_RESULT", "unknown"),
+              "typescript-ui": os.getenv("TYPESCRIPT_JOB_RESULT", "unknown"),
+          }
+          python_reports = sorted(
+              [item for item in reports if item.get("component") == "python-regression"],
+              key=lambda item: item.get("partition", 0),
+          )
+          native_components = ("cpp-native", "rust-native", "typescript-ui")
+          native_reports = {
+              component: next((item for item in reports if item.get("component") == component), None)
+              for component in native_components
+          }
+
+          expected_sha = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          hashes = [
+              item.get("source_archive_sha256", "unknown")
+              for item in reports
+              if item.get("source_archive_sha256")
+          ]
+          archive_verified = bool(hashes) and all(value == expected_sha for value in hashes)
+          missing_reports = []
+          if jobs["python-regression"] != "skipped":
+              if len(python_reports) != 8:
+                  missing_reports.append(f"Python partition reports: expected 8, found {len(python_reports)}")
+              if any(not item.get("report_generated") for item in python_reports):
+                  missing_reports.append("One or more Python partitions did not generate structured test results.")
+          for component in native_components:
+              if jobs[component] != "skipped" and native_reports[component] is None:
+                  missing_reports.append(f"Missing report for {component}.")
+
+          totals = {
+              "tests_passed": sum(int(item.get("tests_passed", 0) or 0) for item in python_reports),
+              "subtests_passed": sum(int(item.get("subtests_passed", 0) or 0) for item in python_reports),
+              "skipped": sum(int(item.get("skipped", 0) or 0) for item in python_reports),
+              "failed": sum(int(item.get("failed", 0) or 0) for item in python_reports),
+          }
+          all_jobs_ok = all(value in ("success", "skipped") for value in jobs.values())
+          any_job_failed = any(value in ("failure", "cancelled", "timed_out", "action_required") for value in jobs.values())
+          if all(value == "skipped" for value in jobs.values()):
+              overall = "not_run"
+          elif all_jobs_ok and archive_verified and not missing_reports:
+              overall = "success"
+          elif any_job_failed:
+              overall = "failure"
+          else:
+              overall = "incomplete"
+
+          result = {
+              "report_version": 1,
+              "workflow": "OMEGA-HIVE Cloud Regression",
+              "run_id": os.getenv("RUN_ID"),
+              "run_attempt": os.getenv("RUN_ATTEMPT"),
+              "commit": os.getenv("COMMIT_SHA"),
+              "overall_status": overall,
+              "expected_source_archive_sha256": expected_sha,
+              "observed_source_archive_sha256_values": sorted(set(hashes)),
+              "archive_hash_verified": archive_verified,
+              "jobs": jobs,
+              "python": {
+                  "partitions_reported": len(python_reports),
+                  "partitions_expected": 8 if jobs["python-regression"] != "skipped" else 0,
+                  **totals,
+                  "partition_reports": python_reports,
+              },
+              "native_components": native_reports,
+              "missing_reports": missing_reports,
+          }
+
+          out_dir = Path("ci-reports")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          json_path = out_dir / "omega-regression-summary.json"
+          json_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+          lines = [
+              "# OMEGA-HIVE consolidated regression report",
+              "",
+              f"- Overall status: **{overall.upper()}**",
+              f"- Run: {os.getenv('RUN_ID', 'unknown')} (attempt {os.getenv('RUN_ATTEMPT', 'unknown')})",
+              f"- Commit: `{os.getenv('COMMIT_SHA', 'unknown')}`",
+              f"- Archive SHA-256 verified: **{'yes' if archive_verified else 'no'}**",
+              "",
+              "## Job results",
+          ]
+          lines.extend(f"- {name}: **{status}**" for name, status in jobs.items())
+          lines += [
+              "",
+              "## Python regression",
+              f"- Partitions: {len(python_reports)}/{8 if jobs['python-regression'] != 'skipped' else 0}",
+              f"- Tests passed: {totals['tests_passed']}",
+              f"- Subtests passed: {totals['subtests_passed']}",
+              f"- Skipped: {totals['skipped']}",
+              f"- Failed: {totals['failed']}",
+              "",
+              "## Native reports",
+          ]
+          for component in native_components:
+              report = native_reports[component]
+              detail = report.get("job_outcome", "report missing") if report else "report missing"
+              lines.append(f"- {component}: **{detail}**")
+          if missing_reports:
+              lines += ["", "## Missing or incomplete reports"]
+              lines.extend(f"- {item}" for item in missing_reports)
+
+          markdown = "\n".join(lines) + "\n"
+          (out_dir / "omega-regression-summary.md").write_text(markdown, encoding="utf-8")
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write(markdown)
+          print(markdown)
+          PY
+
+      - name: Upload consolidated regression report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-regression-summary-${{ github.run_id }}
+          path: |
+            ci-reports/omega-regression-summary.json
+            ci-reports/omega-regression-summary.md
+          if-no-files-found: error
+          retention-days: 14
