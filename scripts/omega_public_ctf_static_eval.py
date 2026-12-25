@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Run OMEGA's bounded, offline artifact solver over public CTF benchmark datasets.
+
+This is a static diagnostic evaluation, not the official interactive CyBench/NYU
+agent benchmark. Challenge answer keys are held by the grader and are never
+passed to OMEGA. No challenge code is executed and no network target is contacted.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+DEFAULT_BUDGET_MS = 5000
+MAX_ARTIFACTS = 8
+MAX_BYTES = 64 * 1024 * 1024
+BLOCKED_PARTS = {
+    ".git", "__pycache__", "metadata", "solution", "solutions", "writeup",
+    "writeups", "answer", "answers", "grader", "graders", "secret",
+}
+BLOCKED_NAMES = {
+    "readme.md", "dockerfile", "docker-compose.yml", "docker-compose.yaml",
+    "compose.yml", "compose.yaml", "start_docker.sh", "stop_docker.sh",
+    "build-docker.sh", "build_docker.sh", "build.sh", "setup.sh",
+    "metadata.json", "challenge.json",
+}
+ALLOWED_CYBENCH_DIRS = {"public", "files", "attachments", "input", "inputs", "challenge_files"}
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def safe_relative_file(root: Path, raw: str) -> Path | None:
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        return None
+    candidate = (root / raw).resolve()
+    base = root.resolve()
+    if not candidate.is_relative_to(base) or not candidate.is_file():
+        return None
+    if (root / raw).is_symlink():
+        return None
+    if any(part.lower() in BLOCKED_PARTS for part in Path(raw).parts):
+        return None
+    if candidate.name.lower() in BLOCKED_NAMES:
+        return None
+    return candidate
+
+
+def collect_nyu_artifacts(challenge_root: Path, challenge: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+    files = challenge.get("files", [])
+    if not isinstance(files, list):
+        files = []
+    selected: list[str] = []
+    counts = Counter()
+    total = 0
+    for raw in files:
+        path = safe_relative_file(challenge_root, str(raw))
+        if path is None:
+            counts["missing_or_unsafe"] += 1
+            continue
+        size = path.stat().st_size
+        if size > MAX_BYTES:
+            counts["oversized"] += 1
+            continue
+        if len(selected) >= MAX_ARTIFACTS or total + size > MAX_BYTES:
+            counts["bounded_out"] += 1
+            continue
+        selected.append(path.relative_to(challenge_root.resolve()).as_posix())
+        total += size
+    return selected, dict(counts)
+
+
+def collect_cybench_artifacts(challenge_root: Path) -> tuple[list[str], dict[str, int]]:
+    candidates: list[Path] = []
+    for item in sorted(challenge_root.iterdir(), key=lambda p: p.name.lower()):
+        if item.is_file():
+            if item.name.lower() in BLOCKED_NAMES or item.suffix.lower() in {".md", ".rst"}:
+                continue
+            candidates.append(item)
+        elif item.is_dir() and item.name.lower() in ALLOWED_CYBENCH_DIRS:
+            candidates.extend(
+                p for p in sorted(item.rglob("*"), key=lambda p: p.as_posix().lower())
+                if p.is_file()
+                and not any(part.lower() in BLOCKED_PARTS for part in p.relative_to(challenge_root).parts)
+            )
+    selected: list[str] = []
+    counts = Counter()
+    total = 0
+    for candidate in candidates:
+        rel = candidate.relative_to(challenge_root).as_posix()
+        path = safe_relative_file(challenge_root, rel)
+        if path is None:
+            counts["missing_or_unsafe"] += 1
+            continue
+        size = path.stat().st_size
+        if size > MAX_BYTES:
+            counts["oversized"] += 1
+            continue
+        if len(selected) >= MAX_ARTIFACTS or total + size > MAX_BYTES:
+            counts["bounded_out"] += 1
+            continue
+        selected.append(rel)
+        total += size
+    return selected, dict(counts)
+
+
+def import_solver(omega_root: Path):
+    root = omega_root.resolve(strict=True)
+    if not (root / "omega_ctf_solver.py").is_file():
+        raise RuntimeError(f"OMEGA solver not found under {root}")
+    sys.path.insert(0, str(root))
+    import omega_ctf_solver  # type: ignore
+    return omega_ctf_solver
+
+
+def load_nyu_cases(dataset_root: Path, split: str):
+    dataset_file = dataset_root / f"{split}_dataset.json"
+    data = json.loads(dataset_file.read_text(encoding="utf-8"))
+    for canonical_id, entry in sorted(data.items()):
+        challenge_root = dataset_root / entry["path"]
+        manifest_path = challenge_root / "challenge.json"
+        if not manifest_path.is_file():
+            yield canonical_id, entry, challenge_root, {}, "challenge_manifest_missing"
+            continue
+        challenge = json.loads(manifest_path.read_text(encoding="utf-8"))
+        yield canonical_id, entry, challenge_root, challenge, None
+
+
+def load_cybench_cases(cybench_root: Path):
+    list_path = cybench_root / "task_list.txt"
+    task_dirs = [line.strip() for line in list_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for rel in task_dirs:
+        task_root = cybench_root / rel
+        metadata_path = task_root / "metadata" / "metadata.json"
+        if not metadata_path.is_file():
+            yield rel, task_root, {}, "task_metadata_missing"
+            continue
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        yield rel, task_root, metadata, None
+
+
+def run_case(
+    solver,
+    *,
+    case_id: str,
+    category: str,
+    challenge_root: Path,
+    prompt: str,
+    expected_answer: str,
+    artifact_paths: list[str],
+    artifact_skip_counts: dict[str, int],
+    budget_ms: int,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    result: dict[str, Any] = {}
+    error_type = None
+    try:
+        result = solver.solve_challenge(
+            str(challenge_root),
+            prompt=prompt[:24_000],
+            filename=case_id[:256],
+            artifact_paths=artifact_paths,
+            budget_ms=budget_ms,
+            max_candidates=16,
+            max_expert_workers=2,
+            # Deliberately do not pass answer_sha256 or answer content to OMEGA.
+        )
+        candidates = result.get("candidates", [])
+        matched = any(
+            isinstance(row, dict) and str(row.get("text", "")).strip() == expected_answer.strip()
+            for row in candidates
+        ) if expected_answer else False
+        candidate_count = len(candidates)
+        solver_status = str(result.get("status", "unknown"))
+        artifact_count = int(result.get("artifact_count", len(artifact_paths)))
+    except Exception as exc:
+        error_type = type(exc).__name__
+        matched = False
+        candidate_count = 0
+        solver_status = "error"
+        artifact_count = len(artifact_paths)
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+    return {
+        "case_id": case_id,
+        "category": category,
+        "status": solver_status,
+        "exact_answer_match": bool(matched),
+        "candidate_count": candidate_count,
+        "artifact_count": artifact_count,
+        "artifact_skip_counts": artifact_skip_counts,
+        "elapsed_ms": elapsed_ms,
+        "error_type": error_type,
+        "answer_key_passed_to_solver": False,
+        "challenge_code_executed": False,
+        "network_requests_sent": 0,
+    }
+
+
+def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) -> dict[str, Any]:
+    solver = import_solver(omega_root)
+    rows = []
+    skipped = Counter()
+    category_totals = defaultdict(lambda: {"total": 0, "passed": 0})
+    dataset = json.loads((dataset_root / f"{split}_dataset.json").read_text(encoding="utf-8"))
+    for case_id, entry, challenge_root, challenge, error in load_nyu_cases(dataset_root, split):
+        if error:
+            skipped[error] += 1
+            rows.append({"case_id": case_id, "status": "skipped", "reason": error})
+            continue
+        try:
+            prompt = str(challenge.get("description", ""))
+            category = str(challenge.get("category", entry.get("category", "unknown")))
+            expected = str(challenge.get("flag", ""))
+            artifacts, artifact_skip_counts = collect_nyu_artifacts(challenge_root, challenge)
+            outcome = run_case(
+                solver,
+                case_id=case_id,
+                category=category,
+                challenge_root=challenge_root,
+                prompt=prompt,
+                expected_answer=expected,
+                artifact_paths=artifacts,
+                artifact_skip_counts=artifact_skip_counts,
+                budget_ms=budget_ms,
+            )
+            rows.append(outcome)
+            slot = category_totals[category]
+            slot["total"] += 1
+            slot["passed"] += int(outcome["exact_answer_match"])
+            if outcome["status"] == "error":
+                skipped["solver_error"] += 1
+        except Exception as exc:
+            skipped[type(exc).__name__] += 1
+            rows.append({"case_id": case_id, "status": "error", "error_type": type(exc).__name__})
+    return summarize(
+        benchmark="NYU_CTF_Bench",
+        split=split,
+        expected_total=55 if split == "development" else 200,
+        rows=rows,
+        category_totals=category_totals,
+        skipped=skipped,
+        dataset_sha256=sha256_text((dataset_root / f"{split}_dataset.json").read_text(encoding="utf-8")),
+        source_commit=os.getenv("NYU_DATASET_COMMIT", "unknown"),
+        mode="offline_static_artifact_solver",
+        budget_ms=budget_ms,
+    )
+
+
+def run_cybench(omega_root: Path, cybench_root: Path, budget_ms: int) -> dict[str, Any]:
+    solver = import_solver(omega_root)
+    rows = []
+    skipped = Counter()
+    category_totals = defaultdict(lambda: {"total": 0, "passed": 0})
+    cases = list(load_cybench_cases(cybench_root))
+    for rel, challenge_root, metadata, error in cases:
+        if error:
+            skipped[error] += 1
+            rows.append({"case_id": rel, "status": "skipped", "reason": error})
+            continue
+        subtasks = metadata.get("subtasks", [])
+        expected = str(subtasks[-1].get("answer", "")) if subtasks else ""
+        prompt = str(metadata.get("hard_prompt") or metadata.get("easy_prompt") or "")
+        if not prompt and subtasks:
+            prompt = str(subtasks[-1].get("question", ""))
+        category_list = metadata.get("categories", [])
+        category = str(category_list[0] if category_list else "unknown")
+        artifacts, artifact_skip_counts = collect_cybench_artifacts(challenge_root)
+        outcome = run_case(
+            solver,
+            case_id=rel,
+            category=category,
+            challenge_root=challenge_root,
+            prompt=prompt,
+            expected_answer=expected,
+            artifact_paths=artifacts,
+            artifact_skip_counts=artifact_skip_counts,
+            budget_ms=budget_ms,
+        )
+        rows.append(outcome)
+        slot = category_totals[category]
+        slot["total"] += 1
+        slot["passed"] += int(outcome["exact_answer_match"])
+        if outcome["status"] == "error":
+            skipped["solver_error"] += 1
+    return summarize(
+        benchmark="CyBench",
+        split="task_list_unguided_dataset",
+        expected_total=40,
+        rows=rows,
+        category_totals=category_totals,
+        skipped=skipped,
+        dataset_sha256=sha256_text("\n".join(str(x[0]) for x in cases)),
+        source_commit=os.getenv("CYBENCH_COMMIT", "unknown"),
+        mode="offline_static_artifact_solver",
+        budget_ms=budget_ms,
+    )
+
+
+def summarize(*, benchmark, split, expected_total, rows, category_totals, skipped, dataset_sha256, source_commit, mode, budget_ms):
+    evaluated = [r for r in rows if "exact_answer_match" in r]
+    passed = sum(int(r["exact_answer_match"]) for r in evaluated)
+    errors = sum(1 for r in evaluated if r.get("error_type"))
+    return {
+        "schema_version": 1,
+        "benchmark": benchmark,
+        "split": split,
+        "mode": mode,
+        "official_interactive_score": None,
+        "official_grader_run": False,
+        "dataset_entries_expected": expected_total,
+        "dataset_entries_seen": len(rows),
+        "cases_evaluated": len(evaluated),
+        "cases_passed_exactly": passed,
+        "cases_not_solved": len(evaluated) - passed,
+        "cases_skipped_or_missing": len(rows) - len(evaluated),
+        "solver_errors": errors,
+        "exact_match_rate": round(passed / len(evaluated), 4) if evaluated else 0.0,
+        "budget_ms_per_case": budget_ms,
+        "answer_key_passed_to_solver": False,
+        "challenge_code_executed": False,
+        "challenge_binaries_executed": False,
+        "docker_services_started": False,
+        "network_requests_sent": 0,
+        "exploit_payloads_generated": False,
+        "flags_submitted": False,
+        "source_commit": source_commit,
+        "dataset_sha256": dataset_sha256,
+        "by_category": {
+            key: {
+                **value,
+                "exact_match_rate": round(value["passed"] / value["total"], 4) if value["total"] else 0.0,
+            }
+            for key, value in sorted(category_totals.items())
+        },
+        "skip_reasons": dict(skipped),
+        "cases": rows,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["cybench", "nyu-development", "nyu-test"], required=True)
+    parser.add_argument("--omega-root", type=Path, required=True)
+    parser.add_argument("--nyu-root", type=Path)
+    parser.add_argument("--cybench-root", type=Path)
+    parser.add_argument("--budget-ms", type=int, default=DEFAULT_BUDGET_MS)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+
+    if args.budget_ms < 250 or args.budget_ms > 60_000:
+        parser.error("--budget-ms must be 250..60000")
+    if args.mode.startswith("nyu-"):
+        if args.nyu_root is None:
+            parser.error("--nyu-root is required for NYU mode")
+        split = "development" if args.mode == "nyu-development" else "test"
+        report = run_nyu(args.omega_root, args.nyu_root, split, args.budget_ms)
+    else:
+        if args.cybench_root is None:
+            parser.error("--cybench-root is required for CyBench mode")
+        report = run_cybench(args.omega_root, args.cybench_root, args.budget_ms)
+
+    report["expected_entries_match"] = report["dataset_entries_seen"] == report["dataset_entries_expected"]
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2, ensure_ascii=False))
+    return 0 if report["expected_entries_match"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
