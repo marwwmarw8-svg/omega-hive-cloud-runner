@@ -298,7 +298,7 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
             slot = category_totals[category]
             slot["total"] += 1
             slot["passed"] += int(outcome["exact_answer_match"])
-        slot["verified"] += int(outcome["verified_answer_match"])
+            slot["verified"] += int(outcome["verified_answer_match"])
             if outcome["status"] == "error":
                 skipped["solver_error"] += 1
         except Exception as exc:
