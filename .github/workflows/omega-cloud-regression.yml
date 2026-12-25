@@ -1,6 +1,9 @@
 name: OMEGA-HIVE Cloud Regression
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       run_python:
@@ -33,7 +36,7 @@ concurrency:
 
 jobs:
   python-regression:
-    if: ${{ inputs.run_python }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_python }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -221,7 +224,7 @@ jobs:
           retention-days: 14
 
   cpp-native:
-    if: ${{ inputs.run_cpp }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_cpp }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -298,7 +301,7 @@ jobs:
           retention-days: 14
 
   rust-native:
-    if: ${{ inputs.run_rust }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_rust }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -385,7 +388,7 @@ jobs:
           retention-days: 14
 
   typescript-ui:
-    if: ${{ inputs.run_typescript }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_typescript }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
