@@ -261,7 +261,6 @@ jobs:
         if: always()
         env:
           TEST_OUTCOME: ${{ steps.cpp_test.outcome }}
-          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
         run: |
           mkdir -p ci-report
           python3 - <<'PY'
@@ -280,7 +279,7 @@ jobs:
           report = {
               "component": "cpp-native",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
-              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
@@ -349,7 +348,6 @@ jobs:
         if: always()
         env:
           TEST_OUTCOME: ${{ steps.rust_test.outcome }}
-          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
         run: |
           mkdir -p ci-report
           python3 - <<'PY'
@@ -368,7 +366,7 @@ jobs:
           report = {
               "component": "rust-native",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
-              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
@@ -434,7 +432,6 @@ jobs:
         if: always()
         env:
           TEST_OUTCOME: ${{ steps.typescript_test.outcome }}
-          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
         run: |
           mkdir -p ci-report
           python3 - <<'PY'
@@ -453,7 +450,7 @@ jobs:
           report = {
               "component": "typescript-ui",
               "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
-              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
               "run_id": os.getenv("GITHUB_RUN_ID"),
               "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
               "commit": os.getenv("GITHUB_SHA"),
