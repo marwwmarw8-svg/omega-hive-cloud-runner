@@ -1,0 +1,265 @@
+name: OMEGA crAPI Passive Sandbox
+
+on:
+  workflow_run:
+    workflows:
+      - OMEGA-HIVE Cloud Regression
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omega-crapi-passive-sandbox
+  cancel-in-progress: false
+
+jobs:
+  crapi-passive:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Checkout OMEGA cloud runner
+        uses: actions/checkout@v7
+
+      - name: Download private OMEGA source and scope patch
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Checkout official OWASP crAPI lab
+        uses: actions/checkout@v7
+        with:
+          repository: OWASP/crAPI
+          ref: develop
+          path: crapi
+          persist-credentials: false
+
+      - name: Verify and prepare pinned OMEGA build
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          EXPECTED_ARCHIVE_SHA="1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          EXPECTED_PATCH_SHA="aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test -f "$ARCHIVE"
+          test -f "$PATCH"
+          ACTUAL_ARCHIVE_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          ACTUAL_PATCH_SHA="$(sha256sum "$PATCH" | awk '{print $1}')"
+          test "$ACTUAL_ARCHIVE_SHA" = "$EXPECTED_ARCHIVE_SHA"
+          test "$ACTUAL_PATCH_SHA" = "$EXPECTED_PATCH_SHA"
+          unzip -tq "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/omega-crapi"
+          unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-crapi"
+          patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-crapi" < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-crapi" < "$PATCH"
+          echo "OMEGA_ROOT=$RUNNER_TEMP/omega-crapi" >> "$GITHUB_ENV"
+          echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_ARCHIVE_SHA" >> "$GITHUB_ENV"
+          echo "OMEGA_SOURCE_PATCH_SHA256=$ACTUAL_PATCH_SHA" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned OMEGA CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
+
+      - name: Start isolated OWASP crAPI Docker sandbox
+        working-directory: crapi/deploy/docker
+        env:
+          LISTEN_IP: 127.0.0.1
+        run: |
+          set -euo pipefail
+          docker version
+          docker compose version
+          docker compose -f docker-compose.yml --compatibility up -d
+          docker compose -f docker-compose.yml ps
+
+      - name: Wait for local crAPI web gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:8888/ -o /dev/null; then
+              echo "crAPI local gateway is ready."
+              ready=1
+              break
+            fi
+            sleep 10
+          done
+          test "$ready" -eq 1
+
+      - name: Create read-only loopback authorization manifest
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          import os
+
+          manifest = {
+              "version": 1,
+              "owner": "OMEGA isolated GitHub Actions sandbox",
+              "purpose": "Read-only passive assessment of the official OWASP crAPI container lab",
+              "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=50)).isoformat(),
+              "origins": ["http://127.0.0.1:8888"],
+              "methods": ["GET", "HEAD", "OPTIONS"],
+              "max_requests": 100,
+              "max_rps": 1.0,
+              "allow_active": False
+          }
+          path = Path(os.environ["RUNNER_TEMP"]) / "omega-crapi-scope.json"
+          path.write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+          print("Created a loopback-only, read-only scope manifest.")
+          PY
+
+      - name: Run OMEGA passive assessment against crAPI
+        id: aegis_scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/omega-crapi-reports"
+          cd "$OMEGA_ROOT/aegis18"
+          PYTHONPATH="$OMEGA_ROOT/aegis18:$OMEGA_ROOT" python aegis_v18.py \
+            --target http://127.0.0.1:8888 \
+            --scope "$RUNNER_TEMP/omega-crapi-scope.json" \
+            --approve-scope 127.0.0.1 \
+            --mode passive \
+            --fuzz-level none \
+            --max-pages 12 \
+            --max-js-files 30 \
+            --timeout 8 \
+            --db "$RUNNER_TEMP/omega-crapi-agent-graph.sqlite3" \
+            --output-dir "$RUNNER_TEMP/omega-crapi-reports"
+
+      - name: Parse crAPI OpenAPI inventory without sending test payloads
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          SPEC="$RUNNER_TEMP/crapi-openapi-spec.json"
+          CONTAINER_ID="$(docker compose -f crapi/deploy/docker/docker-compose.yml -p crapi -f crapi/deploy/docker/docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
+          if [ -n "$CONTAINER_ID" ]; then
+            docker cp "$CONTAINER_ID:/app/resources/crapi-openapi-spec.json" "$SPEC" 2>/dev/null || true
+          fi
+          python - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          spec_path = Path(os.environ["RUNNER_TEMP"]) / "crapi-openapi-spec.json"
+          result = {"available": False, "operation_count": 0, "methods": {}, "path_count": 0}
+          if spec_path.is_file():
+              try:
+                  from aegis18.api_fuzzer import SpecParser
+                  try:
+                      spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                  except json.JSONDecodeError:
+                      import yaml
+                      spec = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+                  operations = SpecParser.parse(spec)
+                  methods = Counter(op["method"] for op in operations)
+                  result = {
+                      "available": True,
+                      "operation_count": len(operations),
+                      "path_count": len({op["path"] for op in operations}),
+                      "methods": dict(sorted(methods.items())),
+                      "write_operations_not_executed": sum(methods[m] for m in ("POST", "PUT", "PATCH", "DELETE")),
+                  }
+              except Exception as exc:
+                  result = {"available": True, "parse_error_type": type(exc).__name__}
+          output = Path(os.environ["RUNNER_TEMP"]) / "crapi-openapi-inventory.json"
+          output.write_text(json.dumps(result, indent=2) + "\\n", encoding="utf-8")
+          print(json.dumps(result, indent=2))
+          PY
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          PYTHONPATH: ${{ runner.temp }}/omega-crapi/aegis18:${{ runner.temp }}/omega-crapi
+
+      - name: Create sanitized OMEGA crAPI assessment summary
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.aegis_scan.outcome }}
+          OMEGA_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
+          OMEGA_SOURCE_PATCH_SHA256: ${{ env.OMEGA_SOURCE_PATCH_SHA256 }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          reports = sorted((root / "omega-crapi-reports").glob("aegis18_*.json"))
+          safe = {
+              "lab": "OWASP crAPI",
+              "target_origin": "http://127.0.0.1:8888",
+              "mode": "passive",
+              "assessment_step": os.getenv("SCAN_OUTCOME", "unknown"),
+              "source_archive_sha256": os.getenv("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "source_patch_sha256": os.getenv("OMEGA_SOURCE_PATCH_SHA256", "unknown"),
+              "read_only_scope": {
+                  "methods": ["GET", "HEAD", "OPTIONS"],
+                  "max_requests": 100,
+                  "max_rps": 1.0,
+                  "active_testing": False
+              },
+              "report_generated": bool(reports),
+              "pages_discovered": 0,
+              "javascript_files_discovered": 0,
+              "graph_findings_count": 0,
+              "api_fuzz_findings_count": 0,
+              "graph_finding_checks": {},
+              "writes_or_destructive_tests_executed": False,
+              "raw_report_uploaded": False
+          }
+          if reports:
+              report = json.loads(reports[-1].read_text(encoding="utf-8"))
+              safe["duration_seconds"] = report.get("duration_seconds")
+              safe["pages_discovered"] = len(report.get("discovery", {}).get("pages", []))
+              safe["javascript_files_discovered"] = len(report.get("discovery", {}).get("javascript_files", []))
+              findings = report.get("graph_findings", [])
+              safe["graph_findings_count"] = len(findings)
+              safe["api_fuzz_findings_count"] = len(report.get("api_fuzz_findings", []))
+              safe["graph_finding_checks"] = dict(Counter(
+                  str(item.get("check", item.get("check_name", "unknown")))
+                  for item in findings if isinstance(item, dict)
+              ))
+              safe["scope_request_count"] = report.get("scope", {}).get("request_count")
+              safe["static_analysis"] = report.get("static_analysis", {})
+          inventory_path = root / "crapi-openapi-inventory.json"
+          if inventory_path.is_file():
+              safe["openapi_inventory"] = json.loads(inventory_path.read_text(encoding="utf-8"))
+          out = root / "omega-crapi-passive-summary.json"
+          out.write_text(json.dumps(safe, indent=2) + "\\n", encoding="utf-8")
+          print(json.dumps(safe, indent=2))
+          PY
+
+      - name: Upload sanitized crAPI assessment report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-crapi-passive-summary-${{ github.event.workflow_run.id }}
+          path: |
+            ${{ runner.temp }}/omega-crapi-passive-summary.json
+            ${{ runner.temp }}/crapi-openapi-inventory.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop and remove the isolated crAPI sandbox
+        if: always()
+        continue-on-error: true
+        working-directory: crapi/deploy/docker
+        run: docker compose -f docker-compose.yml --compatibility down -v --remove-orphans
