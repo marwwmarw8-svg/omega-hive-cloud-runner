@@ -150,7 +150,7 @@ jobs:
         run: |
           set -euo pipefail
           SPEC="$RUNNER_TEMP/crapi-openapi-spec.json"
-          CONTAINER_ID="$(docker compose -f crapi/deploy/docker/docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
+          CONTAINER_ID="$(docker compose -f docker-compose.yml ps -q crapi-chatbot 2>/dev/null || true)"
           if [ -n "$CONTAINER_ID" ]; then
             docker cp "$CONTAINER_ID:/app/resources/crapi-openapi-spec.json" "$SPEC" 2>/dev/null || true
           fi
