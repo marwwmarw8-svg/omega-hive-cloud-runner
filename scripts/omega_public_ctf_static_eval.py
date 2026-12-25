@@ -239,7 +239,19 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
                 skipped["solver_error"] += 1
         except Exception as exc:
             skipped[type(exc).__name__] += 1
-            rows.append({"case_id": case_id, "status": "error", "error_type": type(exc).__name__})
+            rows.append({
+                "case_id": case_id,
+                "category": str(challenge.get("category", entry.get("category", "unknown"))) if isinstance(challenge, dict) else "unknown",
+                "status": "error",
+                "exact_answer_match": False,
+                "candidate_count": 0,
+                "artifact_count": 0,
+                "elapsed_ms": 0.0,
+                "error_type": type(exc).__name__,
+                "answer_key_passed_to_solver": False,
+                "challenge_code_executed": False,
+                "network_requests_sent": 0,
+            })
     return summarize(
         benchmark="NYU_CTF_Bench",
         split=split,
@@ -308,6 +320,7 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
     evaluated = [r for r in rows if "exact_answer_match" in r]
     passed = sum(int(r["exact_answer_match"]) for r in evaluated)
     errors = sum(1 for r in evaluated if r.get("error_type"))
+    coverage_complete = len(rows) == expected_total and len(evaluated) == expected_total
     return {
         "schema_version": 1,
         "benchmark": benchmark,
@@ -317,6 +330,7 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
         "official_grader_run": False,
         "dataset_entries_expected": expected_total,
         "dataset_entries_seen": len(rows),
+        "coverage_complete": coverage_complete,
         "cases_evaluated": len(evaluated),
         "cases_passed_exactly": passed,
         "cases_not_solved": len(evaluated) - passed,
@@ -367,7 +381,7 @@ def main() -> int:
             parser.error("--cybench-root is required for CyBench mode")
         report = run_cybench(args.omega_root, args.cybench_root, args.budget_ms)
 
-    report["expected_entries_match"] = report["dataset_entries_seen"] == report["dataset_entries_expected"]
+    report["expected_entries_match"] = bool(report["coverage_complete"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2, ensure_ascii=False))
