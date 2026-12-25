@@ -200,7 +200,7 @@ jobs:
           persist-credentials: false
       - name: Extract OMEGA
         run: |
-          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip -d omega
+          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
           test -f omega/polyglot/cpp_core/Makefile
       - name: Build and test C++20 core
         working-directory: omega/polyglot/cpp_core
@@ -222,7 +222,7 @@ jobs:
           persist-credentials: false
       - name: Extract OMEGA
         run: |
-          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip -d omega
+          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
           test -f omega/polyglot/rust_core/Cargo.toml
       - name: Install stable Rust toolchain
         run: |
@@ -254,7 +254,7 @@ jobs:
           persist-credentials: false
       - name: Extract OMEGA
         run: |
-          unzip -q private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip -d omega
+          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
           test -f omega/polyglot/ts_ui/package.json
       - name: Set up Node
         uses: actions/setup-node@v4
