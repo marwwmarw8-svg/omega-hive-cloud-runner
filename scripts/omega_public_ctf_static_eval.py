@@ -485,6 +485,7 @@ def main() -> int:
             losfuzzys_root=args.losfuzzys_root,
         )
 
+    report["ctf_fix_script_blob_sha"] = os.getenv("OMEGA_CTF_FIX_SCRIPT_BLOB_SHA", "unknown")
     report["expected_entries_match"] = bool(report["coverage_complete"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
