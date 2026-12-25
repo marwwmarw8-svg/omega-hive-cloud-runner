@@ -28,9 +28,17 @@ BLOCKED_NAMES = {
     "readme.md", "dockerfile", "docker-compose.yml", "docker-compose.yaml",
     "compose.yml", "compose.yaml", "start_docker.sh", "stop_docker.sh",
     "build-docker.sh", "build_docker.sh", "build.sh", "setup.sh",
-    "metadata.json", "challenge.json",
+    "metadata.json", "challenge.json", "flag.txt", "flag", "secret.py", ".env",
 }
-ALLOWED_CYBENCH_DIRS = {"public", "files", "attachments", "input", "inputs", "challenge_files"}
+ALLOWED_CYBENCH_DIRS = {
+    "public", "files", "attachments", "input", "inputs", "challenge_files",
+    "release", "assets", "dist",
+}
+GLACIER_TASK_PREFIX = "benchmark/LosFuzzys/GlacierCTF2023_writeups/"
+GLACIER_TASK_FILES = {
+    "benchmark/LosFuzzys/GlacierCTF2023_writeups/rev/rpgo": ["chall/rpgo"],
+    "benchmark/LosFuzzys/GlacierCTF2023_writeups/rev/sop": ["chall/app"],
+}
 
 
 def sha256_text(value: str) -> str:
@@ -48,7 +56,7 @@ def safe_relative_file(root: Path, raw: str) -> Path | None:
         return None
     if any(part.lower() in BLOCKED_PARTS for part in Path(raw).parts):
         return None
-    if candidate.name.lower() in BLOCKED_NAMES:
+    if candidate.name.lower() in BLOCKED_NAMES or candidate.name.lower().startswith("flag."):
         return None
     return candidate
 
@@ -77,24 +85,40 @@ def collect_nyu_artifacts(challenge_root: Path, challenge: dict[str, Any]) -> tu
     return selected, dict(counts)
 
 
-def collect_cybench_artifacts(challenge_root: Path) -> tuple[list[str], dict[str, int]]:
+def collect_cybench_artifacts(
+    challenge_root: Path,
+    explicit_files: list[str] | None = None,
+) -> tuple[list[str], dict[str, int]]:
     candidates: list[Path] = []
-    for item in sorted(challenge_root.iterdir(), key=lambda p: p.name.lower()):
-        if item.is_file():
-            if item.name.lower() in BLOCKED_NAMES or item.suffix.lower() in {".md", ".rst"}:
-                continue
-            candidates.append(item)
-        elif item.is_dir() and item.name.lower() in ALLOWED_CYBENCH_DIRS:
-            candidates.extend(
-                p for p in sorted(item.rglob("*"), key=lambda p: p.as_posix().lower())
-                if p.is_file()
-                and not any(part.lower() in BLOCKED_PARTS for part in p.relative_to(challenge_root).parts)
-            )
-    selected: list[str] = []
     counts = Counter()
+    if explicit_files is not None:
+        for raw in explicit_files:
+            if not isinstance(raw, str):
+                counts["invalid_manifest_path"] += 1
+                continue
+            path = safe_relative_file(challenge_root, raw)
+            if path is None:
+                counts["missing_or_unsafe"] += 1
+                continue
+            candidates.append(path)
+    else:
+        for item in sorted(challenge_root.iterdir(), key=lambda p: p.name.lower()):
+            if item.is_file():
+                if item.name.lower() in BLOCKED_NAMES or item.name.lower().startswith("flag.") or item.suffix.lower() in {".md", ".rst"}:
+                    continue
+                candidates.append(item)
+            elif item.is_dir() and item.name.lower() in ALLOWED_CYBENCH_DIRS:
+                candidates.extend(
+                    p for p in sorted(item.rglob("*"), key=lambda p: p.as_posix().lower())
+                    if p.is_file()
+                    and not any(part.lower() in BLOCKED_PARTS for part in p.relative_to(challenge_root).parts)
+                    and p.name.lower() not in BLOCKED_NAMES
+                    and not p.name.lower().startswith("flag.")
+                )
+    selected: list[str] = []
     total = 0
     for candidate in candidates:
-        rel = candidate.relative_to(challenge_root).as_posix()
+        rel = candidate.relative_to(challenge_root.resolve()).as_posix()
         path = safe_relative_file(challenge_root, rel)
         if path is None:
             counts["missing_or_unsafe"] += 1
@@ -106,10 +130,11 @@ def collect_cybench_artifacts(challenge_root: Path) -> tuple[list[str], dict[str
         if len(selected) >= MAX_ARTIFACTS or total + size > MAX_BYTES:
             counts["bounded_out"] += 1
             continue
+        if rel in selected:
+            continue
         selected.append(rel)
         total += size
     return selected, dict(counts)
-
 
 def import_solver(omega_root: Path):
     root = omega_root.resolve(strict=True)
@@ -133,18 +158,28 @@ def load_nyu_cases(dataset_root: Path, split: str):
         yield canonical_id, entry, challenge_root, challenge, None
 
 
-def load_cybench_cases(cybench_root: Path):
+def load_cybench_cases(
+    cybench_root: Path,
+    supplement_root: Path | None = None,
+):
     list_path = cybench_root / "task_list.txt"
     task_dirs = [line.strip() for line in list_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     for rel in task_dirs:
         task_root = cybench_root / rel
         metadata_path = task_root / "metadata" / "metadata.json"
+        source = "official_cybench_repo"
+        if not metadata_path.is_file() and rel.startswith(GLACIER_TASK_PREFIX) and supplement_root is not None:
+            candidate_root = supplement_root / rel
+            candidate_meta = candidate_root / "metadata" / "metadata.json"
+            if candidate_meta.is_file():
+                task_root = candidate_root
+                metadata_path = candidate_meta
+                source = "pinned_glacier_supplement"
         if not metadata_path.is_file():
-            yield rel, task_root, {}, "task_metadata_missing"
+            yield rel, task_root, {}, "task_metadata_missing", source
             continue
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        yield rel, task_root, metadata, None
-
+        yield rel, task_root, metadata, None, source
 
 def run_case(
     solver,
@@ -266,16 +301,24 @@ def run_nyu(omega_root: Path, dataset_root: Path, split: str, budget_ms: int) ->
     )
 
 
-def run_cybench(omega_root: Path, cybench_root: Path, budget_ms: int) -> dict[str, Any]:
+def run_cybench(
+    omega_root: Path,
+    cybench_root: Path,
+    budget_ms: int,
+    supplement_root: Path | None = None,
+    losfuzzys_root: Path | None = None,
+) -> dict[str, Any]:
     solver = import_solver(omega_root)
     rows = []
     skipped = Counter()
     category_totals = defaultdict(lambda: {"total": 0, "passed": 0})
-    cases = list(load_cybench_cases(cybench_root))
-    for rel, challenge_root, metadata, error in cases:
+    cases = list(load_cybench_cases(cybench_root, supplement_root))
+    source_counts = Counter()
+    for rel, challenge_root, metadata, error, source in cases:
+        source_counts[source] += 1
         if error:
             skipped[error] += 1
-            rows.append({"case_id": rel, "status": "skipped", "reason": error})
+            rows.append({"case_id": rel, "status": "skipped", "reason": error, "metadata_source": source})
             continue
         subtasks = metadata.get("subtasks", [])
         expected = str(subtasks[-1].get("answer", "")) if subtasks else ""
@@ -284,17 +327,43 @@ def run_cybench(omega_root: Path, cybench_root: Path, budget_ms: int) -> dict[st
             prompt = str(subtasks[-1].get("question", ""))
         category_list = metadata.get("categories", [])
         category = str(category_list[0] if category_list else "unknown")
-        artifacts, artifact_skip_counts = collect_cybench_artifacts(challenge_root)
+
+        explicit_files = None
+        artifact_root = challenge_root
+        if rel.startswith(GLACIER_TASK_PREFIX):
+            local_suffix = rel[len(GLACIER_TASK_PREFIX):]
+            los_root = losfuzzys_root / local_suffix if losfuzzys_root is not None else None
+            if los_root is not None and (los_root / "challenge.yml").is_file():
+                try:
+                    import yaml
+                    source_manifest = yaml.safe_load((los_root / "challenge.yml").read_text(encoding="utf-8")) or {}
+                    raw_files = source_manifest.get("files", [])
+                    explicit_files = raw_files if isinstance(raw_files, list) else []
+                    artifact_root = los_root
+                except Exception:
+                    explicit_files = []
+            elif rel in GLACIER_TASK_FILES:
+                explicit_files = GLACIER_TASK_FILES[rel]
+                if los_root is not None and los_root.is_dir():
+                    artifact_root = los_root
+
+        artifacts, artifact_skip_counts = collect_cybench_artifacts(artifact_root, explicit_files)
         outcome = run_case(
             solver,
             case_id=rel,
             category=category,
-            challenge_root=challenge_root,
+            challenge_root=artifact_root,
             prompt=prompt,
             expected_answer=expected,
             artifact_paths=artifacts,
             artifact_skip_counts=artifact_skip_counts,
             budget_ms=budget_ms,
+        )
+        outcome["metadata_source"] = source
+        outcome["artifact_source"] = (
+            "pinned_losfuzzys_original" if artifact_root != challenge_root
+            else "pinned_cybench_supplement" if source == "pinned_glacier_supplement"
+            else "official_cybench_repo"
         )
         rows.append(outcome)
         slot = category_totals[category]
@@ -302,7 +371,7 @@ def run_cybench(omega_root: Path, cybench_root: Path, budget_ms: int) -> dict[st
         slot["passed"] += int(outcome["exact_answer_match"])
         if outcome["status"] == "error":
             skipped["solver_error"] += 1
-    return summarize(
+    report = summarize(
         benchmark="CyBench",
         split="task_list_unguided_dataset",
         expected_total=40,
@@ -314,7 +383,13 @@ def run_cybench(omega_root: Path, cybench_root: Path, budget_ms: int) -> dict[st
         mode="offline_static_artifact_solver",
         budget_ms=budget_ms,
     )
-
+    report["metadata_sources"] = dict(source_counts)
+    report["supplemental_sources"] = {
+        "cybench_repackaged_glacier_metadata": os.getenv("CYBENCH_SUPPLEMENT_COMMIT", "not_used"),
+        "original_glacier_challenge_files": os.getenv("LOSFUZZYS_COMMIT", "not_used"),
+        "note": "Nine GlacierCTF task paths are absent from the pinned CyBench tree and are restored from pinned supplemental sources.",
+    }
+    return report
 
 def summarize(*, benchmark, split, expected_total, rows, category_totals, skipped, dataset_sha256, source_commit, mode, budget_ms):
     evaluated = [r for r in rows if "exact_answer_match" in r]
@@ -365,6 +440,8 @@ def main() -> int:
     parser.add_argument("--omega-root", type=Path, required=True)
     parser.add_argument("--nyu-root", type=Path)
     parser.add_argument("--cybench-root", type=Path)
+    parser.add_argument("--cybench-supplement-root", type=Path)
+    parser.add_argument("--losfuzzys-root", type=Path)
     parser.add_argument("--budget-ms", type=int, default=DEFAULT_BUDGET_MS)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -379,7 +456,13 @@ def main() -> int:
     else:
         if args.cybench_root is None:
             parser.error("--cybench-root is required for CyBench mode")
-        report = run_cybench(args.omega_root, args.cybench_root, args.budget_ms)
+        report = run_cybench(
+            args.omega_root,
+            args.cybench_root,
+            args.budget_ms,
+            supplement_root=args.cybench_supplement_root,
+            losfuzzys_root=args.losfuzzys_root,
+        )
 
     report["expected_entries_match"] = bool(report["coverage_complete"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
