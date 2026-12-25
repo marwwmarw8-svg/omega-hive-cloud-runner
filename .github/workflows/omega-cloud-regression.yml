@@ -73,6 +73,7 @@ jobs:
           test -f omega/tools/omega_stage97_release_gate.py
           test -f omega/pyproject.toml
           sha256sum "$ARCHIVE"
+          echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -139,20 +140,53 @@ jobs:
           set -e
           python - "$PART_INDEX" "$GITHUB_STEP_SUMMARY" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
 
           part = int(sys.argv[1])
           report_path = Path(f"STAGE97_TEST_RESULTS_PART_{part + 1}_OF_8.json")
           summary_path = Path(sys.argv[2])
+          artifact_path = Path(os.environ["RUNNER_TEMP"]) / f"omega-python-part-{part + 1}-summary.json"
+          summary_data = {
+              "component": "python-regression",
+              "partition": part + 1,
+              "source_archive_sha256": os.environ.get("OMEGA_ARCHIVE_SHA256", "unknown"),
+              "status": "missing_report",
+              "report_generated": False,
+              "modules_passed": 0,
+              "modules_total": 0,
+              "tests_passed": 0,
+              "subtests_passed": 0,
+              "skipped": 0,
+              "failed": 0,
+              "duration_seconds": None,
+              "failed_modules": [],
+          }
           lines = [f"## OMEGA Python regression — partition {part + 1}/8"]
-          if not report_path.exists():
-              lines.append("No structured report was generated. The job is marked failed if the runner returned an error.")
+          report_missing = not report_path.exists()
+          if report_missing:
+              lines.append("No structured report was generated; this partition cannot be counted as a pass.")
           else:
               data = json.loads(report_path.read_text(encoding="utf-8"))
               pytest = data.get("pytest", {})
               modules = pytest.get("modules", [])
               failed = [m for m in modules if m.get("status") != "passed"]
+              summary_data.update({
+                  "status": data.get("status", "unknown"),
+                  "report_generated": True,
+                  "modules_passed": pytest.get("modules_passed", 0),
+                  "modules_total": pytest.get("modules_total", len(modules)),
+                  "tests_passed": pytest.get("passed", 0),
+                  "subtests_passed": pytest.get("subtests_passed", 0),
+                  "skipped": pytest.get("skipped", 0),
+                  "failed": pytest.get("failed", 0),
+                  "duration_seconds": data.get("duration_seconds"),
+                  "failed_modules": [
+                      {"file": m.get("file", "unknown"), "status": m.get("status", "failed")}
+                      for m in failed
+                  ],
+              })
               lines += [
                   f"- Overall: **{data.get('status', 'unknown')}**",
                   f"- Test modules: {pytest.get('modules_passed', 0)}/{pytest.get('modules_total', len(modules))} passed",
@@ -163,26 +197,28 @@ jobs:
                   f"- Duration: {data.get('duration_seconds', 'unknown')} seconds",
               ]
               if failed:
-                  import re
                   lines.append("### Modules needing attention")
                   for module in failed:
                       lines.append(f"- `{module.get('file', 'unknown')}` — `{module.get('status', 'failed')}`")
-                      tail = module.get("output_tail", "")
-                      for line in tail.splitlines():
-                          if line.startswith("FAILED "):
-                              # Keep test identifiers; omit assertion payloads from the public summary.
-                              lines.append("  - Test: " + line.split(" - ", 1)[0][7:])
-                          elif line.startswith("E   "):
-                              error = line[4:].strip()
-                              error_type = error.split(":", 1)[0][:80]
-                              lines.append("  - Error type: " + error_type)
 
           block = "\n".join(lines) + "\n"
           print(block)
           with summary_path.open("a", encoding="utf-8") as f:
               f.write(block + "\n")
+          artifact_path.write_text(json.dumps(summary_data, indent=2) + "\n", encoding="utf-8")
+          if report_missing:
+              sys.exit(1)
           PY
           exit "$rc"
+
+      - name: Upload sanitized Python partition report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-python-part-${{ matrix.part }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/omega-python-part-*-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
   cpp-native:
     if: ${{ inputs.run_cpp }}
@@ -198,13 +234,69 @@ jobs:
           token: ${{ secrets.OMEGA_READ_TOKEN }}
           path: private-source
           persist-credentials: false
-      - name: Extract OMEGA
+      - name: Verify and extract OMEGA archive
+        shell: bash
         run: |
-          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          EXPECTED_SHA="1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test -f "$ARCHIVE"
+          ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "OMEGA archive SHA-256 mismatch; refusing to extract." >&2
+            exit 1
+          fi
+          unzip -tq "$ARCHIVE"
+          mkdir -p omega
+          unzip -q "$ARCHIVE" -d omega
           test -f omega/polyglot/cpp_core/Makefile
+          echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
+          echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
       - name: Build and test C++20 core
+        id: cpp_test
         working-directory: omega/polyglot/cpp_core
         run: make clean test
+
+      - name: Write C++ verification report
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.cpp_test.outcome }}
+          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
+        run: |
+          mkdir -p ci-report
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def version(*command):
+              try:
+                  result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+                  return (result.stdout or result.stderr).splitlines()[0][:200]
+              except Exception as exc:
+                  return f"unavailable: {type(exc).__name__}"
+
+          report = {
+              "component": "cpp-native",
+              "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
+              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "run_id": os.getenv("GITHUB_RUN_ID"),
+              "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+              "commit": os.getenv("GITHUB_SHA"),
+              "toolchain": {"compiler": version("g++", "--version"), "make": version("make", "--version")},
+          }
+          Path("ci-report/cpp-native-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload C++ verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-cpp-native-${{ github.run_id }}
+          path: ci-report/cpp-native-report.json
+          if-no-files-found: error
+          retention-days: 14
 
   rust-native:
     if: ${{ inputs.run_rust }}
@@ -220,10 +312,24 @@ jobs:
           token: ${{ secrets.OMEGA_READ_TOKEN }}
           path: private-source
           persist-credentials: false
-      - name: Extract OMEGA
+      - name: Verify and extract OMEGA archive
+        shell: bash
         run: |
-          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          EXPECTED_SHA="1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test -f "$ARCHIVE"
+          ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "OMEGA archive SHA-256 mismatch; refusing to extract." >&2
+            exit 1
+          fi
+          unzip -tq "$ARCHIVE"
+          mkdir -p omega
+          unzip -q "$ARCHIVE" -d omega
           test -f omega/polyglot/rust_core/Cargo.toml
+          echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
+          echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
       - name: Install stable Rust toolchain
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
@@ -235,8 +341,50 @@ jobs:
           "$HOME/.cargo/bin/rustc" --version
           "$HOME/.cargo/bin/cargo" --version
       - name: Build and test Rust core
+        id: rust_test
         working-directory: omega
         run: cargo test --manifest-path polyglot/rust_core/Cargo.toml --verbose
+
+      - name: Write Rust verification report
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.rust_test.outcome }}
+          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
+        run: |
+          mkdir -p ci-report
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def version(*command):
+              try:
+                  result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+                  return (result.stdout or result.stderr).splitlines()[0][:200]
+              except Exception as exc:
+                  return f"unavailable: {type(exc).__name__}"
+
+          report = {
+              "component": "rust-native",
+              "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
+              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "run_id": os.getenv("GITHUB_RUN_ID"),
+              "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+              "commit": os.getenv("GITHUB_SHA"),
+              "toolchain": {"rustc": version("rustc", "--version"), "cargo": version("cargo", "--version")},
+          }
+          Path("ci-report/rust-native-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload Rust verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-rust-native-${{ github.run_id }}
+          path: ci-report/rust-native-report.json
+          if-no-files-found: error
+          retention-days: 14
 
   typescript-ui:
     if: ${{ inputs.run_typescript }}
@@ -252,17 +400,73 @@ jobs:
           token: ${{ secrets.OMEGA_READ_TOKEN }}
           path: private-source
           persist-credentials: false
-      - name: Extract OMEGA
+      - name: Verify and extract OMEGA archive
+        shell: bash
         run: |
-          unzip -q "private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip" -d omega
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          EXPECTED_SHA="1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test -f "$ARCHIVE"
+          ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "OMEGA archive SHA-256 mismatch; refusing to extract." >&2
+            exit 1
+          fi
+          unzip -tq "$ARCHIVE"
+          mkdir -p omega
+          unzip -q "$ARCHIVE" -d omega
           test -f omega/polyglot/ts_ui/package.json
+          echo "Verified OMEGA archive SHA-256: $ACTUAL_SHA"
+          echo "OMEGA_ARCHIVE_SHA256=$ACTUAL_SHA" >> "$GITHUB_ENV"
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
       - name: Install, build, and smoke-test TypeScript UI
+        id: typescript_test
         working-directory: omega/polyglot/ts_ui
         run: |
           npm install --no-audit --no-fund
           npm run build
           npm test
+
+      - name: Write TypeScript verification report
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.typescript_test.outcome }}
+          SOURCE_ARCHIVE_SHA256: ${{ env.OMEGA_ARCHIVE_SHA256 }}
+        run: |
+          mkdir -p ci-report
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def version(*command):
+              try:
+                  result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+                  return (result.stdout or result.stderr).splitlines()[0][:200]
+              except Exception as exc:
+                  return f"unavailable: {type(exc).__name__}"
+
+          report = {
+              "component": "typescript-ui",
+              "job_outcome": os.getenv("TEST_OUTCOME", "unknown"),
+              "source_archive_sha256": os.getenv("SOURCE_ARCHIVE_SHA256", "unknown"),
+              "run_id": os.getenv("GITHUB_RUN_ID"),
+              "run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+              "commit": os.getenv("GITHUB_SHA"),
+              "toolchain": {"node": version("node", "--version"), "npm": version("npm", "--version")},
+          }
+          Path("ci-report/typescript-ui-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload TypeScript verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-typescript-ui-${{ github.run_id }}
+          path: ci-report/typescript-ui-report.json
+          if-no-files-found: error
+          retention-days: 14
