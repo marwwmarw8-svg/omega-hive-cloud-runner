@@ -198,3 +198,14 @@ jobs:
           path: ${{ runner.temp }}/omega-nyu-development-interactive-pilot.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Stage47 sandbox diagnostic sources
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-stage47-diagnostic-sources-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/omega-interactive/omega_ctf_stage47_runtime.py
+            ${{ runner.temp }}/omega-interactive/tools/omega_ctf_stage47_launcher.py
+          if-no-files-found: ignore
+          retention-days: 7
