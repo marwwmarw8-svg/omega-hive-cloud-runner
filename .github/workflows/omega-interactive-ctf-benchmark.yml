@@ -28,8 +28,8 @@ jobs:
       - name: Checkout pinned private OMEGA source and overlays
         uses: actions/checkout@v7
         with:
-          repository: \${{ vars.OMEGA_SOURCE_REPO }}
-          token: \${{ secrets.OMEGA_READ_TOKEN }}
+          repository: ${{ vars.OMEGA_SOURCE_REPO }}
+          token: ${{ secrets.OMEGA_READ_TOKEN }}
           path: private-source
           persist-credentials: false
 
@@ -76,10 +76,10 @@ jobs:
             sudo apt-get install -y uidmap
           fi
           if ! grep -q "^$RUNNER_USER:" /etc/subuid; then
-            printf '%s:100000:65536\\n' "$RUNNER_USER" | sudo tee -a /etc/subuid >/dev/null
+            printf '%s:100000:65536\n' "$RUNNER_USER" | sudo tee -a /etc/subuid >/dev/null
           fi
           if ! grep -q "^$RUNNER_USER:" /etc/subgid; then
-            printf '%s:100000:65536\\n' "$RUNNER_USER" | sudo tee -a /etc/subgid >/dev/null
+            printf '%s:100000:65536\n' "$RUNNER_USER" | sudo tee -a /etc/subgid >/dev/null
           fi
           if [ -r /proc/sys/kernel/unprivileged_userns_clone ] && [ "$(cat /proc/sys/kernel/unprivileged_userns_clone)" = "0" ]; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
@@ -108,9 +108,9 @@ jobs:
 
       - name: Run one bounded NYU development pilot case
         env:
-          GROQ_API_KEY: \${{ secrets.GROQ_API_KEY }}
-          OMEGA_CTF_AGENT_MODEL: \${{ vars.OMEGA_CTF_AGENT_MODEL }}
-          PYTHONPATH: \${{ runner.temp }}/omega-interactive
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
         shell: bash
         run: |
           set -euo pipefail
@@ -127,7 +127,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: omega-nyu-development-interactive-pilot-\${{ github.run_id }}
-          path: \${{ runner.temp }}/omega-nyu-development-interactive-pilot.json
+          name: omega-nyu-development-interactive-pilot-${{ github.run_id }}
+          path: ${{ runner.temp }}/omega-nyu-development-interactive-pilot.json
           if-no-files-found: error
           retention-days: 30
