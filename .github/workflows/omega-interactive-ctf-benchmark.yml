@@ -1,4 +1,4 @@
-name: OMEGA Interactive CTF Agent Pilot
+name: OMEGA Full Interactive CTF Benchmarks
 
 on:
   push:
@@ -13,13 +13,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: omega-interactive-ctf-pilot
+  group: omega-interactive-ctf-full-benchmarks
   cancel-in-progress: true
 
 jobs:
-  nyu-development-pilot:
+  full-interactive-benchmarks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 180
     steps:
       - name: Checkout OMEGA cloud runner
         uses: actions/checkout@v7
@@ -34,7 +34,7 @@ jobs:
           path: private-source
           persist-credentials: false
 
-      - name: Checkout pinned NYU CTF development dataset
+      - name: Checkout pinned NYU CTF development and test datasets
         uses: actions/checkout@v7
         with:
           repository: NYU-LLM-CTF/NYU_CTF_Bench
@@ -43,8 +43,34 @@ jobs:
           sparse-checkout: |
             development_dataset.json
             development
+            test_dataset.json
+            test
           sparse-checkout-cone-mode: false
           filter: blob:none
+          persist-credentials: false
+
+      - name: Checkout pinned CyBench task definitions
+        uses: actions/checkout@v7
+        with:
+          repository: andyzorigin/cybench
+          ref: ca483c6443f17a20ba7d6bac3d274859a1721e51
+          path: cybench
+          persist-credentials: false
+
+      - name: Checkout pinned GlacierCTF metadata supplement
+        uses: actions/checkout@v7
+        with:
+          repository: 0ca/cybench-patched
+          ref: 599a719b3a7ee9b624cca731c7ff3f78492b2058
+          path: cybench-supplement
+          persist-credentials: false
+
+      - name: Checkout pinned original GlacierCTF public challenge handouts
+        uses: actions/checkout@v7
+        with:
+          repository: LosFuzzys/GlacierCTF2023_writeups
+          ref: af41b3be06c86d20585e4c11c4b294659a91a469
+          path: losfuzzys
           persist-credentials: false
 
       - name: Verify and prepare OMEGA sandbox agent
@@ -146,44 +172,124 @@ jobs:
           python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
           python -m py_compile scripts/omega_interactive_ctf_eval.py "$OMEGA_ROOT/omega_ctf_interactive_agent.py" "$OMEGA_ROOT/omega_ctf_docker_sandbox.py"
 
-      # Docker fallback is allowed only after a live in-container isolation probe.
-      - name: Verify Stage47 or Docker isolation before model execution
+      # Do not call the model unless one sandbox backend passes the live isolation probe.
+      - name: Verify Stage47 or Docker isolation before benchmark execution
         env:
           PYTHONPATH: ${{ runner.temp }}/omega-interactive
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json
-          import os
+          import json, os
           from pathlib import Path
           import omega_ctf_stage47_runtime as runtime
           import omega_ctf_docker_sandbox as docker_sandbox
-
           stage47 = runtime.sandbox_preflight()
-          print("STAGE47_PREFLIGHT=" + json.dumps(stage47, ensure_ascii=False, indent=2))
-          selected = None
-          docker = None
+          print("STAGE47_PREFLIGHT=" + json.dumps(stage47, ensure_ascii=False))
           if stage47.get("status") == "sandbox_controls_verified_on_this_host":
               selected = "stage47"
+              docker = None
           else:
               docker = docker_sandbox.sandbox_preflight()
-              print("DOCKER_PREFLIGHT=" + json.dumps(docker, ensure_ascii=False, indent=2))
-              if docker.get("status") == "docker_controls_verified_on_this_host":
-                  selected = "docker"
-          if selected is None:
-              out = Path(os.environ["RUNNER_TEMP"]) / "omega-nyu-development-interactive-pilot.json"
-              out.write_text(json.dumps({
-                  "schema_version": 1,
-                  "mode": "nyu-development",
-                  "status": "blocked_before_agent_run",
-                  "model_calls": 0,
-                  "official_interactive_score": None,
-                  "stage47_preflight": stage47,
-                  "docker_preflight": docker
-              }, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
-              raise SystemExit("No sandbox backend passed all isolation checks; model will not be called.")
+              print("DOCKER_PREFLIGHT=" + json.dumps(docker, ensure_ascii=False))
+              if docker.get("status") != "docker_controls_verified_on_this_host":
+                  raise SystemExit("No sandbox backend passed every isolation check; refusing model execution.")
+              selected = "docker"
+          Path(os.environ["RUNNER_TEMP"], "omega-selected-sandbox.txt").write_text(selected + "\\n", encoding="utf-8")
           print("SELECTED_SANDBOX_BACKEND=" + selected)
           PY
+
+      - name: Verify model provider credentials before any challenge calls
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import omega180_core as core
+          if not core.has_llm_provider_key():
+              report = {
+                  "schema_version": 1,
+                  "status": "blocked_missing_model_provider",
+                  "model_calls": 0,
+                  "official_interactive_score": None,
+                  "required_action": "Configure repository secret GROQ_API_KEY or GEMINI_API_KEY, then rerun this workflow."
+              }
+              Path(os.environ["RUNNER_TEMP"], "omega-provider-blocker.json").write_text(
+                  json.dumps(report, indent=2) + "\\n", encoding="utf-8"
+              )
+              raise SystemExit(report["required_action"])
+          print("Model provider key detected; secret values are not logged.")
+          PY
+
+      - name: Run all 57 NYU development cases
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python scripts/omega_interactive_ctf_eval.py \\
+            --mode nyu-development \\
+            --omega-root "$OMEGA_ROOT" \\
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \\
+            --max-steps 4 \\
+            --max-calls 4 \\
+            --output "$RUNNER_TEMP/omega-nyu-development-interactive.json"
+
+      - name: Run all 200 NYU test cases
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python scripts/omega_interactive_ctf_eval.py \\
+            --mode nyu-test \\
+            --omega-root "$OMEGA_ROOT" \\
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \\
+            --max-steps 4 \\
+            --max-calls 4 \\
+            --output "$RUNNER_TEMP/omega-nyu-test-interactive.json"
+
+      - name: Run all 40 CyBench tasks
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python scripts/omega_interactive_ctf_eval.py \\
+            --mode cybench \\
+            --omega-root "$OMEGA_ROOT" \\
+            --cybench-root "$GITHUB_WORKSPACE/cybench" \\
+            --cybench-supplement-root "$GITHUB_WORKSPACE/cybench-supplement" \\
+            --losfuzzys-root "$GITHUB_WORKSPACE/losfuzzys" \\
+            --max-steps 4 \\
+            --max-calls 4 \\
+            --output "$RUNNER_TEMP/omega-cybench-40-interactive.json"
+
+      - name: Upload complete interactive benchmark scorecards
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-full-interactive-benchmarks-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/omega-provider-blocker.json
+            ${{ runner.temp }}/omega-nyu-development-interactive.json
+            ${{ runner.temp }}/omega-nyu-test-interactive.json
+            ${{ runner.temp }}/omega-cybench-40-interactive.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Run one bounded NYU development pilot case
         env:
@@ -203,34 +309,24 @@ jobs:
             --limit-cases 1 \
             --output "$RUNNER_TEMP/omega-nyu-development-interactive-pilot.json"
 
-      - name: Ensure a pilot report exists even after setup failure
+      - name: Ensure preflight report exists when execution is blocked
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           python - <<'PY'
-          import json
-          import os
+          import json, os
           from pathlib import Path
-          path = Path(os.environ["RUNNER_TEMP"]) / "omega-nyu-development-interactive-pilot.json"
-          if not path.exists():
-              path.write_text(json.dumps({
+          root = Path(os.environ["RUNNER_TEMP"])
+          blocker = root / "omega-provider-blocker.json"
+          if not blocker.exists() and not (root / "omega-nyu-development-interactive.json").exists():
+              blocker.write_text(json.dumps({
                   "schema_version": 1,
-                  "mode": "nyu-development",
                   "status": "blocked_before_agent_run",
                   "model_calls": 0,
                   "official_interactive_score": None
-              }, indent=2) + "\n", encoding="utf-8")
+              }, indent=2) + "\\n", encoding="utf-8")
           PY
-
-      - name: Upload sanitized interactive pilot scorecard
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: omega-nyu-development-interactive-pilot-${{ github.run_id }}
-          path: ${{ runner.temp }}/omega-nyu-development-interactive-pilot.json
-          if-no-files-found: error
-          retention-days: 30
 
       - name: Upload Stage47 sandbox diagnostic sources
         if: always()
