@@ -54,8 +54,9 @@ jobs:
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-interactive"
           patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
           patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
-          CTF_FIX="private-source/scripts/apply_omega_ctf_elf_resilience.py"
-          test "$(git -C private-source rev-parse "HEAD:$CTF_FIX")" = "e8b3f8304feabdd60b2d3b3a2afb699a7baccab7"
+          CTF_FIX_PATH="scripts/apply_omega_ctf_elf_resilience.py"
+          CTF_FIX="private-source/$CTF_FIX_PATH"
+          test "$(git -C private-source rev-parse "HEAD:$CTF_FIX_PATH")" = "e8b3f8304feabdd60b2d3b3a2afb699a7baccab7"
           python -m py_compile "$CTF_FIX"
           python "$CTF_FIX" --root "$RUNNER_TEMP/omega-interactive"
           install -m 0644 private-source/overlays/omega_ctf_interactive_agent.py "$RUNNER_TEMP/omega-interactive/omega_ctf_interactive_agent.py"
@@ -122,6 +123,26 @@ jobs:
             --max-calls 1 \
             --limit-cases 1 \
             --output "$RUNNER_TEMP/omega-nyu-development-interactive-pilot.json"
+
+      - name: Ensure a pilot report exists even after setup failure
+        if: always()
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "omega-nyu-development-interactive-pilot.json"
+          if not path.exists():
+              path.write_text(json.dumps({
+                  "schema_version": 1,
+                  "mode": "nyu-development",
+                  "status": "blocked_before_agent_run",
+                  "model_calls": 0,
+                  "official_interactive_score": None
+              }, indent=2) + "\n", encoding="utf-8")
+          PY
 
       - name: Upload sanitized interactive pilot scorecard
         if: always()
