@@ -39,6 +39,11 @@ jobs:
           repository: NYU-LLM-CTF/NYU_CTF_Bench
           ref: 4c5744f55a31a58e03d6118c9dbb1c18e5bbdfa9
           path: nyu-bench
+          sparse-checkout: |
+            development_dataset.json
+            development
+          sparse-checkout-cone-mode: false
+          filter: blob:none
           persist-credentials: false
 
       - name: Verify and prepare OMEGA sandbox agent
