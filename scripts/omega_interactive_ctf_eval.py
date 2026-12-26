@@ -351,7 +351,6 @@ def main() -> int:
     report["pilot_case_limit"] = args.limit_cases
     report["provider_name"] = core.get_provider_status().get("last_provider") or "configured"
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     selected_cases = report.get("cases_seen", 0)
     evaluated_cases = report.get("cases_evaluated", 0)
     solved_cases = report.get("cases_exactly_solved", 0)
@@ -361,7 +360,7 @@ def main() -> int:
         and solved_cases == evaluated_cases
     )
     report["evaluation_scope"] = "pilot_subset" if args.limit_cases else "full_pinned_manifest"
-    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k:v for k,v in report.items() if k != "cases"}, indent=2, ensure_ascii=False))
     return 0 if report["all_selected_cases_solved"] else 2
 

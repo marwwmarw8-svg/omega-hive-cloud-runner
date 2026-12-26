@@ -178,7 +178,7 @@ jobs:
               "official_interactive_score": None,
               "reason": "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured as a GitHub Actions secret.",
               "next_action": "Add one provider secret in repository Settings > Secrets and variables > Actions."
-          }, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+          }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           PY
             echo "::error::Set GROQ_API_KEY or GEMINI_API_KEY in GitHub Actions repository secrets. No model calls were made."
             exit 1
