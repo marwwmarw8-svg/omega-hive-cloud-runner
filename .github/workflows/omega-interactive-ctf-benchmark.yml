@@ -56,7 +56,7 @@ jobs:
           STAGE47_PATCH="private-source/patches/stage47-unshare-no-setpriv.patch"
           test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
           test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
-          EXPECTED_STAGE47_BLOB="81900c63cdf04aa7ca99e1d2f842b1b5ceb10549"
+          EXPECTED_STAGE47_BLOB="22f0e4e022e980caa8133fd0871d6a755dc9e100"
           ACTUAL_STAGE47_BLOB="$(git -C private-source rev-parse "HEAD:patches/stage47-unshare-no-setpriv.patch")"
           test "$ACTUAL_STAGE47_BLOB" = "$EXPECTED_STAGE47_BLOB"
           unzip -tq "$ARCHIVE"
