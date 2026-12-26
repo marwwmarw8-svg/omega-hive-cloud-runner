@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: omega-interactive-ctf-pilot
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   nyu-development-pilot:
@@ -52,13 +52,17 @@ jobs:
           set -euo pipefail
           ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
           PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          STAGE47_PATCH="private-source/patches/stage47-unshare-no-setpriv.patch"
           test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
           test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          test "$(sha256sum "$STAGE47_PATCH" | awk '{print $1}')" = "5a21d4c1d330350fc7b6ef4b8240c878641a876dd7c6c9661ea80c072a7d450d"
           unzip -tq "$ARCHIVE"
           mkdir -p "$RUNNER_TEMP/omega-interactive"
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-interactive"
           patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
           patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
+          patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$STAGE47_PATCH"
+          patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$STAGE47_PATCH"
           CTF_FIX_PATH="scripts/apply_omega_ctf_elf_resilience.py"
           CTF_FIX="private-source/$CTF_FIX_PATH"
           test "$(git -C private-source rev-parse "HEAD:$CTF_FIX_PATH")" = "e8b3f8304feabdd60b2d3b3a2afb699a7baccab7"

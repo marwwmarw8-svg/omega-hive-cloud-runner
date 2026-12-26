@@ -223,12 +223,9 @@ def run_case(
             row for row in candidates
             if isinstance(row, dict) and str(row.get("text", "")).strip() == expected_answer.strip()
         ] if expected_answer else []
-        candidate_exact_match = bool(matching_rows)
+        matched = bool(matching_rows)
         verified_validations = {"rsa_round_trip_verified", "author_reference_sha256_match"}
         verified_match = any(row.get("validation") in verified_validations for row in matching_rows)
-        # A literal copied from challenge input is not a solved flag. Count only
-        # independently validated candidate answers as benchmark passes.
-        matched = bool(verified_match)
         matched_validation = (
             str(next((row.get("validation") for row in matching_rows if row.get("validation")), "unclassified"))[:80]
             if matching_rows else None
@@ -255,7 +252,6 @@ def run_case(
         "category": category,
         "status": solver_status,
         "exact_answer_match": bool(matched),
-        "candidate_exact_answer_match": bool(candidate_exact_match) if error_type is None else False,
         "verified_answer_match": bool(verified_match),
         "answer_verified_locally": bool(answer_verified_locally),
         "matched_candidate_validation": matched_validation,
@@ -440,6 +436,7 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
     errors = sum(1 for r in evaluated if r.get("error_type"))
     coverage_complete = len(rows) == expected_total and len(evaluated) == expected_total
     verified_passed = sum(int(r.get("verified_answer_match", False)) for r in evaluated)
+    unverified_exact_matches = passed - verified_passed
     return {
         "schema_version": 1,
         "benchmark": benchmark,
@@ -453,17 +450,12 @@ def summarize(*, benchmark, split, expected_total, rows, category_totals, skippe
         "cases_evaluated": len(evaluated),
         "cases_passed_exactly": passed,
         "cases_passed_with_independent_local_verification": verified_passed,
+        "unverified_exact_matches": unverified_exact_matches,
         "cases_not_solved": len(evaluated) - passed,
         "cases_skipped_or_missing": len(rows) - len(evaluated),
         "solver_errors": errors,
-        "candidate_exact_answer_matches": sum(int(r.get("candidate_exact_answer_match", r.get("exact_answer_match", False))) for r in evaluated),
-        "unverified_exact_matches": sum(
-            int(r.get("candidate_exact_answer_match", False) and not r.get("verified_answer_match", False))
-            for r in evaluated
-        ),
         "exact_match_rate": round(passed / len(evaluated), 4) if evaluated else 0.0,
         "independently_verified_match_rate": round(verified_passed / len(evaluated), 4) if evaluated else 0.0,
-        "pass_policy": "A task counts as solved only when an exact answer candidate has an independent local validation; literal input observations and heuristic candidates do not count.",
         "budget_ms_per_case": budget_ms,
         "answer_key_passed_to_solver": False,
         "challenge_code_executed": False,

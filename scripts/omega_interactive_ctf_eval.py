@@ -80,14 +80,25 @@ def _run_case(
             "tool_calls": 0,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
         }
-    outcome = solve_interactive(
-        root,
-        prompt=str(prompt or "")[:16_000],
-        category=str(category or "unknown")[:64],
-        artifact_paths=artifact_paths,
-        max_steps=max_steps,
-        max_calls=max_calls,
-    )
+    try:
+        outcome = solve_interactive(
+            root,
+            prompt=str(prompt or "")[:16_000],
+            category=str(category or "unknown")[:64],
+            artifact_paths=artifact_paths,
+            max_steps=max_steps,
+            max_calls=max_calls,
+        )
+    except Exception as exc:
+        return {
+            **base,
+            "status": "agent_error",
+            "exact_answer_match": False,
+            "model_calls": 0,
+            "tool_calls": 0,
+            "error_class": type(exc).__name__,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
     matched = _match_expected(expected, outcome)
     return {
         **base,
