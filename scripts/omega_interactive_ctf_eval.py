@@ -326,9 +326,13 @@ def main() -> int:
             "reason": "No Groq or Gemini API key is configured in this runner.",
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
+        report["next_action"] = (
+            "Add GROQ_API_KEY or GEMINI_API_KEY as a GitHub Actions repository secret, "
+            "then rerun this workflow. Secret values are never printed or written to reports."
+        )
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, indent=2))
-        return 0
+        return 3
     core.ensure_llm_configured(timeout=15)
     if args.mode.startswith("nyu-"):
         if args.nyu_root is None:
@@ -348,8 +352,18 @@ def main() -> int:
     report["provider_name"] = core.get_provider_status().get("last_provider") or "configured"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    selected_cases = report.get("cases_seen", 0)
+    evaluated_cases = report.get("cases_evaluated", 0)
+    solved_cases = report.get("cases_exactly_solved", 0)
+    report["all_selected_cases_solved"] = bool(
+        selected_cases > 0
+        and evaluated_cases == selected_cases
+        and solved_cases == evaluated_cases
+    )
+    report["evaluation_scope"] = "pilot_subset" if args.limit_cases else "full_pinned_manifest"
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
     print(json.dumps({k:v for k,v in report.items() if k != "cases"}, indent=2, ensure_ascii=False))
-    return 0
+    return 0 if report["all_selected_cases_solved"] else 2
 
 
 if __name__ == "__main__":
