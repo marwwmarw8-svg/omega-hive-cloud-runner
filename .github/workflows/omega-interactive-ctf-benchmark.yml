@@ -1,0 +1,99 @@
+name: OMEGA Interactive CTF Agent Pilot
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/omega-interactive-ctf-benchmark.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omega-interactive-ctf-pilot
+  cancel-in-progress: false
+
+jobs:
+  nyu-development-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout OMEGA cloud runner
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned private OMEGA source and overlays
+        uses: actions/checkout@v7
+        with:
+          repository: \${{ vars.OMEGA_SOURCE_REPO }}
+          token: \${{ secrets.OMEGA_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Checkout pinned NYU CTF development dataset
+        uses: actions/checkout@v7
+        with:
+          repository: NYU-LLM-CTF/NYU_CTF_Bench
+          ref: 4c5744f55a31a58e03d6118c9dbb1c18e5bbdfa9
+          path: nyu-bench
+          persist-credentials: false
+
+      - name: Verify and prepare OMEGA sandbox agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="private-source/OMEGA-HIVE_Stage97_Repaired_QA_v3 (5).zip"
+          PATCH="private-source/patches/aegis18-agent-graph-scope-guard.patch"
+          test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
+          test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
+          unzip -tq "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/omega-interactive"
+          unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/omega-interactive"
+          patch --dry-run --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
+          patch --batch --fuzz=0 -p1 -d "$RUNNER_TEMP/omega-interactive" < "$PATCH"
+          CTF_FIX="private-source/scripts/apply_omega_ctf_elf_resilience.py"
+          test "$(git -C private-source rev-parse "HEAD:$CTF_FIX")" = "e8b3f8304feabdd60b2d3b3a2afb699a7baccab7"
+          python -m py_compile "$CTF_FIX"
+          python "$CTF_FIX" --root "$RUNNER_TEMP/omega-interactive"
+          install -m 0644 private-source/overlays/omega_ctf_interactive_agent.py "$RUNNER_TEMP/omega-interactive/omega_ctf_interactive_agent.py"
+          echo "OMEGA_ROOT=$RUNNER_TEMP/omega-interactive" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned OMEGA dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
+          python -m py_compile scripts/omega_interactive_ctf_eval.py "$OMEGA_ROOT/omega_ctf_interactive_agent.py"
+
+      - name: Run one bounded NYU development pilot case
+        env:
+          GROQ_API_KEY: \${{ secrets.GROQ_API_KEY }}
+          OMEGA_CTF_AGENT_MODEL: \${{ vars.OMEGA_CTF_AGENT_MODEL }}
+          PYTHONPATH: \${{ runner.temp }}/omega-interactive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/omega_interactive_ctf_eval.py \
+            --mode nyu-development \
+            --omega-root "$OMEGA_ROOT" \
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \
+            --max-steps 2 \
+            --max-calls 1 \
+            --limit-cases 1 \
+            --output "$RUNNER_TEMP/omega-nyu-development-interactive-pilot.json"
+
+      - name: Upload sanitized interactive pilot scorecard
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-nyu-development-interactive-pilot-\${{ github.run_id }}
+          path: \${{ runner.temp }}/omega-nyu-development-interactive-pilot.json
+          if-no-files-found: error
+          retention-days: 30
