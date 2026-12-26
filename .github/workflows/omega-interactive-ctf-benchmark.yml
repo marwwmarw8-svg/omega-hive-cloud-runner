@@ -247,7 +247,7 @@ jobs:
                   "required_action": "Configure repository secret GROQ_API_KEY or GEMINI_API_KEY, then rerun this workflow."
               }
               Path(os.environ["RUNNER_TEMP"], "omega-provider-blocker.json").write_text(
-                  json.dumps(report, indent=2) + "\\n", encoding="utf-8"
+                  json.dumps(report, indent=2) + "\n", encoding="utf-8"
               )
               raise SystemExit(report["required_action"])
           print("Model provider key detected; secret values are not logged.")
