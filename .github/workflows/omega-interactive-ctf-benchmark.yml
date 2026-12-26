@@ -188,6 +188,7 @@ jobs:
       - name: Run one bounded NYU development pilot case
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
           PYTHONPATH: ${{ runner.temp }}/omega-interactive
         shell: bash
