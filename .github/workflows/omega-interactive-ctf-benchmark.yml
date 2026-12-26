@@ -99,6 +99,15 @@ jobs:
           fi
           echo "Runner subordinate ID ranges provisioned for the ephemeral job user."
 
+      - name: Make mount propagation private on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mount --make-rprivate /
+          PROPAGATION="$(findmnt -n -o PROPAGATION /)"
+          echo "Runner root mount propagation: $PROPAGATION"
+          test "$PROPAGATION" = "private"
+
       - name: Install pinned OMEGA dependencies
         run: |
           python -m pip install --upgrade pip
