@@ -100,10 +100,44 @@ jobs:
           set -euo pipefail
           python - <<'PY'
           import json
+          import os
+          from pathlib import Path
           import omega_ctf_stage47_runtime as runtime
           result = runtime.sandbox_preflight()
           print(json.dumps(result, indent=2))
           if result.get("status") != "sandbox_controls_verified_on_this_host":
+              # Capture the underlying setpriv/unshare/launcher error instead of
+              # silently reducing isolation or proceeding on the host.
+              temp = runtime._probe_challenge_dir()
+              try:
+                  diagnostic = runtime._run_isolated(
+                      Path(temp.name) / "challenge",
+                      ["/usr/bin/python3", "-I", "-c", "print('OMEGA_STAGE47_PROBE_OK')"],
+                      runtime._validate_limits(5, 128, 3, 4, 8, 32),
+                  )
+                  details = {
+                      "sandbox_ready": diagnostic.get("sandbox_ready"),
+                      "status": diagnostic.get("status"),
+                      "setup_reason": diagnostic.get("setup_reason"),
+                      "returncode": diagnostic.get("returncode"),
+                      "stderr": str(diagnostic.get("stderr", ""))[:8000],
+                      "stdout": str(diagnostic.get("stdout", ""))[:2000],
+                      "elapsed_seconds": diagnostic.get("elapsed_seconds"),
+                      "isolation": diagnostic.get("isolation", {}),
+                  }
+                  print("STAGE47_LAUNCH_DIAGNOSTIC=" + json.dumps(details, ensure_ascii=False, indent=2))
+                  out = Path(os.environ["RUNNER_TEMP"]) / "omega-nyu-development-interactive-pilot.json"
+                  out.write_text(json.dumps({
+                      "schema_version": 1,
+                      "mode": "nyu-development",
+                      "status": "blocked_before_agent_run",
+                      "model_calls": 0,
+                      "official_interactive_score": None,
+                      "stage47_preflight": result,
+                      "stage47_launch_diagnostic": details
+                  }, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+              finally:
+                  temp.cleanup()
               raise SystemExit("Stage47 preflight blocked; the model will not be called.")
           PY
 
