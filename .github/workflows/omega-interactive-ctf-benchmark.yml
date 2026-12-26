@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - .github/workflows/omega-interactive-ctf-benchmark.yml
+      - scripts/omega_interactive_ctf_eval.py
   workflow_dispatch:
 
 permissions:
