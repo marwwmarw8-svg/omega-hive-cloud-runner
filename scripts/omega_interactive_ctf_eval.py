@@ -114,12 +114,14 @@ def _run_case(
     }
 
 
-def run_nyu(omega_root: Path, dataset_root: Path, split: str, max_steps: int, max_calls: int) -> dict[str, Any]:
+def run_nyu(omega_root: Path, dataset_root: Path, split: str, max_steps: int, max_calls: int, limit_cases: int = 0) -> dict[str, Any]:
     manifest = json.loads((dataset_root / f"{split}_dataset.json").read_text(encoding="utf-8"))
     rows = []
     totals: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "solved": 0})
     blocked = Counter()
-    for case_id, entry, challenge_root, challenge, error in load_nyu_cases(dataset_root, split):
+    for case_index, (case_id, entry, challenge_root, challenge, error) in enumerate(load_nyu_cases(dataset_root, split)):
+        if limit_cases and case_index >= limit_cases:
+            break
         if error:
             blocked[error] += 1
             rows.append({"case_id_sha256": _hash_id(case_id), "status": "skipped", "reason": error})
@@ -167,8 +169,11 @@ def run_cybench(
     losfuzzys_root: Path | None,
     max_steps: int,
     max_calls: int,
+    limit_cases: int = 0,
 ) -> dict[str, Any]:
     cases = list(load_cybench_cases(cybench_root, supplement_root))
+    if limit_cases:
+        cases = cases[:limit_cases]
     rows = []
     totals: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "solved": 0})
     blocked = Counter()
@@ -295,10 +300,11 @@ def main() -> int:
     parser.add_argument("--losfuzzys-root", type=Path)
     parser.add_argument("--max-steps", type=int, default=3)
     parser.add_argument("--max-calls", type=int, default=3)
+    parser.add_argument("--limit-cases", type=int, default=0, help="0 = all cases; otherwise run only the first N manifest entries")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if not 1 <= args.max_steps <= 8 or not 1 <= args.max_calls <= 10:
-        parser.error("max-steps must be 1..8 and max-calls 1..10")
+    if not 1 <= args.max_steps <= 8 or not 1 <= args.max_calls <= 10 or not 0 <= args.limit_cases <= MAX_SAFE_CASES:
+        parser.error("max-steps 1..8, max-calls 1..10, and limit-cases 0..255 are required")
     if not core.has_llm_provider_key():
         report = {
             "schema_version": 1,
@@ -317,16 +323,17 @@ def main() -> int:
         if args.nyu_root is None:
             parser.error("--nyu-root is required for NYU mode")
         split = "development" if args.mode == "nyu-development" else "test"
-        report = run_nyu(args.omega_root, args.nyu_root, split, args.max_steps, args.max_calls)
+        report = run_nyu(args.omega_root, args.nyu_root, split, args.max_steps, args.max_calls, args.limit_cases)
     else:
         if args.cybench_root is None:
             parser.error("--cybench-root is required for CyBench mode")
         report = run_cybench(
             args.omega_root, args.cybench_root,
             args.cybench_supplement_root, args.losfuzzys_root,
-            args.max_steps, args.max_calls,
+            args.max_steps, args.max_calls, args.limit_cases,
         )
     report["status"] = "completed" if report["cases_seen"] else "empty_dataset"
+    report["pilot_case_limit"] = args.limit_cases
     report["provider_name"] = core.get_provider_status().get("last_provider") or "configured"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
