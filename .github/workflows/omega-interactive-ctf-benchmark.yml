@@ -66,11 +66,45 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Provision unprivileged Linux namespace mappings on the ephemeral runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUNNER_USER="$(id -un)"
+          if ! command -v newuidmap >/dev/null 2>&1 || ! command -v newgidmap >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y uidmap
+          fi
+          if ! grep -q "^$RUNNER_USER:" /etc/subuid; then
+            printf '%s:100000:65536\\n' "$RUNNER_USER" | sudo tee -a /etc/subuid >/dev/null
+          fi
+          if ! grep -q "^$RUNNER_USER:" /etc/subgid; then
+            printf '%s:100000:65536\\n' "$RUNNER_USER" | sudo tee -a /etc/subgid >/dev/null
+          fi
+          if [ -r /proc/sys/kernel/unprivileged_userns_clone ] && [ "$(cat /proc/sys/kernel/unprivileged_userns_clone)" = "0" ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          echo "Runner subordinate ID ranges provisioned for the ephemeral job user."
+
       - name: Install pinned OMEGA dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
           python -m py_compile scripts/omega_interactive_ctf_eval.py "$OMEGA_ROOT/omega_ctf_interactive_agent.py"
+
+      - name: Verify the real Stage47 namespace and seccomp preflight
+        env:
+          PYTHONPATH: ${{ runner.temp }}/omega-interactive
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import omega_ctf_stage47_runtime as runtime
+          result = runtime.sandbox_preflight()
+          print(json.dumps(result, indent=2))
+          if result.get("status") != "sandbox_controls_verified_on_this_host":
+              raise SystemExit("Stage47 preflight blocked; the model will not be called.")
+          PY
 
       - name: Run one bounded NYU development pilot case
         env:
