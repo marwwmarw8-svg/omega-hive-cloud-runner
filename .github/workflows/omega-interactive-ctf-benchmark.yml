@@ -56,7 +56,7 @@ jobs:
           STAGE47_PATCH="private-source/patches/stage47-unshare-no-setpriv.patch"
           test "$(sha256sum "$ARCHIVE" | awk '{print $1}')" = "1466932f4cfba05f6072cbc5c54bebbdf82cbb5c9199bfb4fb7de5348e277920"
           test "$(sha256sum "$PATCH" | awk '{print $1}')" = "aca13b16e95d20b39f16e951f982995f5d38bcc33913f868a7378acbf5daa897"
-          EXPECTED_STAGE47_BLOB="22f0e4e022e980caa8133fd0871d6a755dc9e100"
+          EXPECTED_STAGE47_BLOB="dfac65a1a5e0561b20dcae1328cfabe4cae9bff2"
           ACTUAL_STAGE47_BLOB="$(git -C private-source rev-parse "HEAD:patches/stage47-unshare-no-setpriv.patch")"
           test "$ACTUAL_STAGE47_BLOB" = "$EXPECTED_STAGE47_BLOB"
           unzip -tq "$ARCHIVE"
@@ -104,9 +104,31 @@ jobs:
         run: |
           set -euo pipefail
           sudo mount --make-rprivate /
-          PROPAGATION="$(findmnt -n -o PROPAGATION /)"
-          echo "Runner root mount propagation: $PROPAGATION"
-          test "$PROPAGATION" = "private"
+          python - <<'PY'
+          from pathlib import Path
+          rows = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+          if not rows:
+              raise SystemExit("mountinfo is empty; refusing Stage47 launch")
+          root_seen = False
+          bad = []
+          for row in rows:
+              fields = row.split()
+              try:
+                  separator = fields.index("-")
+              except ValueError:
+                  raise SystemExit("malformed mountinfo; refusing Stage47 launch")
+              if len(fields) < 7 or separator < 6:
+                  raise SystemExit("malformed mountinfo fields; refusing Stage47 launch")
+              if fields[4] == "/":
+                  root_seen = True
+              peers = [field for field in fields[6:separator]
+                       if field.startswith(("shared:", "master:", "propagate_from:"))]
+              if peers:
+                  bad.append((fields[4], peers))
+          if not root_seen or bad:
+              raise SystemExit(f"mount propagation is not private: root_seen={root_seen}, peer_mounts={bad[:8]}")
+          print(f"Verified {len(rows)} mount entries with no shared/slave propagation peers.")
+          PY
 
       - name: Install pinned OMEGA dependencies
         run: |
