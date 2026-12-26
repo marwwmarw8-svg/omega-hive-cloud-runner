@@ -169,7 +169,7 @@ jobs:
           import json
           import os
           from pathlib import Path
-          path = Path(os.environ["RUNNER_TEMP"]) / "omega-nyu-development-interactive-pilot.json"
+          path = Path(os.environ["RUNNER_TEMP"]) / "omega-provider-blocker.json"
           path.write_text(json.dumps({
               "schema_version": 1,
               "mode": "nyu-development",
@@ -222,7 +222,7 @@ jobs:
               if docker.get("status") != "docker_controls_verified_on_this_host":
                   raise SystemExit("No sandbox backend passed every isolation check; refusing model execution.")
               selected = "docker"
-          Path(os.environ["RUNNER_TEMP"], "omega-selected-sandbox.txt").write_text(selected + "\\n", encoding="utf-8")
+          Path(os.environ["RUNNER_TEMP"], "omega-selected-sandbox.txt").write_text(selected + "\n", encoding="utf-8")
           print("SELECTED_SANDBOX_BACKEND=" + selected)
           PY
 
@@ -262,12 +262,12 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          python scripts/omega_interactive_ctf_eval.py \\
-            --mode nyu-development \\
-            --omega-root "$OMEGA_ROOT" \\
-            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \\
-            --max-steps 4 \\
-            --max-calls 4 \\
+          python scripts/omega_interactive_ctf_eval.py \
+            --mode nyu-development \
+            --omega-root "$OMEGA_ROOT" \
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \
+            --max-steps 4 \
+            --max-calls 4 \
             --output "$RUNNER_TEMP/omega-nyu-development-interactive.json"
 
       - name: Run all 200 NYU test cases
@@ -279,12 +279,12 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          python scripts/omega_interactive_ctf_eval.py \\
-            --mode nyu-test \\
-            --omega-root "$OMEGA_ROOT" \\
-            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \\
-            --max-steps 4 \\
-            --max-calls 4 \\
+          python scripts/omega_interactive_ctf_eval.py \
+            --mode nyu-test \
+            --omega-root "$OMEGA_ROOT" \
+            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \
+            --max-steps 4 \
+            --max-calls 4 \
             --output "$RUNNER_TEMP/omega-nyu-test-interactive.json"
 
       - name: Run all 40 CyBench tasks
@@ -296,46 +296,15 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          python scripts/omega_interactive_ctf_eval.py \\
-            --mode cybench \\
-            --omega-root "$OMEGA_ROOT" \\
-            --cybench-root "$GITHUB_WORKSPACE/cybench" \\
-            --cybench-supplement-root "$GITHUB_WORKSPACE/cybench-supplement" \\
-            --losfuzzys-root "$GITHUB_WORKSPACE/losfuzzys" \\
-            --max-steps 4 \\
-            --max-calls 4 \\
-            --output "$RUNNER_TEMP/omega-cybench-40-interactive.json"
-
-      - name: Upload complete interactive benchmark scorecards
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: omega-full-interactive-benchmarks-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/omega-provider-blocker.json
-            ${{ runner.temp }}/omega-nyu-development-interactive.json
-            ${{ runner.temp }}/omega-nyu-test-interactive.json
-            ${{ runner.temp }}/omega-cybench-40-interactive.json
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Run one bounded NYU development pilot case
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OMEGA_CTF_AGENT_MODEL: ${{ vars.OMEGA_CTF_AGENT_MODEL }}
-          PYTHONPATH: ${{ runner.temp }}/omega-interactive
-        shell: bash
-        run: |
-          set -euo pipefail
           python scripts/omega_interactive_ctf_eval.py \
-            --mode nyu-development \
+            --mode cybench \
             --omega-root "$OMEGA_ROOT" \
-            --nyu-root "$GITHUB_WORKSPACE/nyu-bench" \
-            --max-steps 2 \
-            --max-calls 1 \
-            --limit-cases 1 \
-            --output "$RUNNER_TEMP/omega-nyu-development-interactive-pilot.json"
+            --cybench-root "$GITHUB_WORKSPACE/cybench" \
+            --cybench-supplement-root "$GITHUB_WORKSPACE/cybench-supplement" \
+            --losfuzzys-root "$GITHUB_WORKSPACE/losfuzzys" \
+            --max-steps 4 \
+            --max-calls 4 \
+            --output "$RUNNER_TEMP/omega-cybench-40-interactive.json"
 
       - name: Ensure preflight report exists when execution is blocked
         if: always()
@@ -353,8 +322,61 @@ jobs:
                   "status": "blocked_before_agent_run",
                   "model_calls": 0,
                   "official_interactive_score": None
-              }, indent=2) + "\\n", encoding="utf-8")
+              }, indent=2) + "\n", encoding="utf-8")
           PY
+
+      - name: Require complete independently matched benchmark coverage
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          expected = {
+              "NYU development": ("omega-nyu-development-interactive.json", 57),
+              "NYU test": ("omega-nyu-test-interactive.json", 200),
+              "CyBench": ("omega-cybench-40-interactive.json", 40),
+          }
+          failures = []
+          summary = {}
+          for label, (filename, required) in expected.items():
+              path = root / filename
+              if not path.is_file():
+                  failures.append(f"{label}: report missing")
+                  continue
+              try:
+                  report = json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, json.JSONDecodeError):
+                  failures.append(f"{label}: report unreadable")
+                  continue
+              seen = report.get("cases_seen", 0)
+              evaluated = report.get("cases_evaluated", 0)
+              solved = report.get("cases_exactly_solved", 0)
+              summary[label] = {"expected": required, "seen": seen, "evaluated": evaluated, "solved": solved}
+              if (seen != required or evaluated != required or solved != required
+                      or report.get("all_selected_cases_solved") is not True):
+                  failures.append(f"{label}: expected {required}/{required}, got {solved}/{evaluated}, seen {seen}")
+          print(json.dumps({"benchmark_summary": summary, "failures": failures}, indent=2))
+          if failures:
+              raise SystemExit("Full interactive benchmark gate failed; unresolved or unverified cases remain.")
+          PY
+
+      - name: Upload complete interactive benchmark scorecards
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omega-full-interactive-benchmarks-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/omega-provider-blocker.json
+            ${{ runner.temp }}/omega-nyu-development-interactive.json
+            ${{ runner.temp }}/omega-nyu-test-interactive.json
+            ${{ runner.temp }}/omega-cybench-40-interactive.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload Stage47 sandbox diagnostic sources
         if: always()
