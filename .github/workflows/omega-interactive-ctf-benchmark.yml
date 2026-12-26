@@ -146,6 +146,7 @@ jobs:
           python -m pip install -r "$OMEGA_ROOT/requirements-ci.txt"
           python -m py_compile scripts/omega_interactive_ctf_eval.py "$OMEGA_ROOT/omega_ctf_interactive_agent.py" "$OMEGA_ROOT/omega_ctf_docker_sandbox.py"
 
+      # Docker fallback is allowed only after a live in-container isolation probe.
       - name: Verify Stage47 or Docker isolation before model execution
         env:
           PYTHONPATH: ${{ runner.temp }}/omega-interactive
@@ -238,5 +239,6 @@ jobs:
           path: |
             ${{ runner.temp }}/omega-interactive/omega_ctf_stage47_runtime.py
             ${{ runner.temp }}/omega-interactive/tools/omega_ctf_stage47_launcher.py
+            ${{ runner.temp }}/omega-interactive/omega_ctf_docker_sandbox.py
           if-no-files-found: ignore
           retention-days: 7
